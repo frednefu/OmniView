@@ -81,6 +81,25 @@ async def lifespan(app: FastAPI):
     except Exception:
         pass
     _migrate_columns("vm_inventory", [("provisioned_gb", "FLOAT"), ("used_gb", "FLOAT")])
+    _migrate_columns("vm_inventory", [
+        ("source_status", "VARCHAR(24) DEFAULT 'active'"),
+        ("deleted_in_vcenter_at", "DATETIME"),
+        ("last_seen_at", "DATETIME"),
+    ])
+    # 存量 VM 回填生命周期字段：默认视为正常存在，避免升级后误显示为已删除
+    try:
+        with engine.connect() as conn:
+            conn.execute(text(
+                "UPDATE vm_inventory SET source_status = 'active' "
+                "WHERE source_status IS NULL OR source_status = ''"
+            ))
+            conn.execute(text(
+                "UPDATE vm_inventory SET last_seen_at = updated_at "
+                "WHERE last_seen_at IS NULL"
+            ))
+            conn.commit()
+    except Exception:
+        pass
     _migrate_columns("datastores", [("mounted_host_count", "INTEGER DEFAULT 0"), ("storage_type", "VARCHAR(16) DEFAULT ''")])
     _migrate_columns("switches", [
         ("last_scan_status", "VARCHAR(16)"),

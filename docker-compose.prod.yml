@@ -1,0 +1,261 @@
+# OmniView 生产部署（含 Worker 节点）
+# 部署目录：/u01/omniview
+# 启动：docker compose -f docker-compose.prod.yml up -d --build
+# 宿主机端口均避开服务器已有服务：5173 / 127.0.0.1:18000 / 127.0.0.1:13309 / 127.0.0.1:16382
+name: omniview
+
+x-worker-base: &worker-base
+  build:
+    context: ./backend
+    dockerfile: Dockerfile.worker
+  image: omniview-worker:${OMNIVIEW_VERSION:-1.22.3}
+  restart: unless-stopped
+  depends_on:
+    mysql:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+    backend:
+      condition: service_healthy
+  volumes:
+    - ./switchReader:/app/switchReader:ro
+  networks:
+    - omniview
+
+x-worker-env: &worker-env
+  DATABASE_URL: ${DATABASE_URL}
+  REDIS_URL: ${REDIS_URL}
+  WORKER_TOKEN: ${WORKER_TOKEN}
+  OMNIVIEW_VERSION: ${OMNIVIEW_VERSION:-1.22.3}
+  API_BASE_URL: http://backend:8000
+  TZ: Asia/Shanghai
+
+services:
+  mysql:
+    image: mysql:8.0.40
+    container_name: omniview-mysql
+    restart: unless-stopped
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci --default-time-zone=+08:00
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: ipam
+      MYSQL_USER: ipam
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+      TZ: Asia/Shanghai
+    ports:
+      - "127.0.0.1:${MYSQL_HOST_PORT:-13309}:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks:
+      - omniview
+
+  redis:
+    image: redis:alpine
+    container_name: omniview-redis
+    restart: unless-stopped
+    command: redis-server --requirepass ${REDIS_PASSWORD}
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
+    ports:
+      - "127.0.0.1:${REDIS_HOST_PORT:-16382}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - omniview
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: omniview-backend:${OMNIVIEW_VERSION:-1.22.3}
+    container_name: omniview-backend
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      REDIS_URL: ${REDIS_URL}
+      JWT_SECRET: ${JWT_SECRET}
+      JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
+      JWT_EXPIRE_MINUTES: ${JWT_EXPIRE_MINUTES:-480}
+      WORKER_TOKEN: ${WORKER_TOKEN}
+      OMNIVIEW_VERSION: ${OMNIVIEW_VERSION:-1.22.3}
+      TZ: Asia/Shanghai
+    ports:
+      - "127.0.0.1:${BACKEND_HOST_PORT:-18000}:8000"
+    volumes:
+      - ./switchReader:/app/switchReader:ro
+      - ./data/uploads:/app/uploads
+      - ./data/backup:/data/backup
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    networks:
+      - omniview
+
+  # ── Worker 节点：每个能力至少 1 个独立 Worker，耗时能力多实例 ──
+
+  # 交换机扫描（31 台设备，SNMP 耗时较长）— 2 个实例
+  worker-switch-1:
+    <<: *worker-base
+    container_name: omniview-worker-switch-1
+    environment:
+      <<: *worker-env
+      WORKER_NAME: omniview-worker-switch-1
+      WORKER_TASK_TYPES: switch
+      WORKER_CONCURRENCY: 4
+  worker-switch-2:
+    <<: *worker-base
+    container_name: omniview-worker-switch-2
+    environment:
+      <<: *worker-env
+      WORKER_NAME: omniview-worker-switch-2
+      WORKER_TASK_TYPES: switch
+      WORKER_CONCURRENCY: 4
+
+  # vCenter 扫描（2 台，资产采集耗时长）— 2 个实例
+  worker-vcenter-1:
+    <<: *worker-base
+    container_name: omniview-worker-vcenter-1
+    environment:
+      <<: *worker-env
+      WORKER_NAME: omniview-worker-vcenter-1
+      WORKER_TASK_TYPES: vcenter
+      WORKER_CONCURRENCY: 2
+  worker-vcenter-2:
+    <<: *worker-base
+    container_name: omniview-worker-vcenter-2
+    environment:
+      <<: *worker-env
+      WORKER_NAME: omniview-worker-vcenter-2
+      WORKER_TASK_TYPES: vcenter
+      WORKER_CONCURRENCY: 2
+
+  # F5 扫描 — 1 个实例
+  worker-f5-1:
+    <<: *worker-base
+    container_name: omniview-worker-f5-1
+    environment:
+      <<: *worker-env
+      WORKER_NAME: omniview-worker-f5-1
+      WORKER_TASK_TYPES: f5
+      WORKER_CONCURRENCY: 2
+
+  # 智能 DNS 扫描 — 2 个实例
+  worker-zdns-1:
+    <<: *worker-base
+    container_name: omniview-worker-zdns-1
+    environment:
+      <<: *worker-env
+      WORKER_NAME: omniview-worker-zdns-1
+      WORKER_TASK_TYPES: zdns
+      WORKER_CONCURRENCY: 2
+  worker-zdns-2:
+    <<: *worker-base
+    container_name: omniview-worker-zdns-2
+    environment:
+      <<: *worker-env
+      WORKER_NAME: omniview-worker-zdns-2
+      WORKER_TASK_TYPES: zdns
+      WORKER_CONCURRENCY: 2
+
+  # 智能 DNS IP 解析扫描 — 2 个实例
+  worker-zdns-ip-1:
+    <<: *worker-base
+    container_name: omniview-worker-zdns-ip-1
+    environment:
+      <<: *worker-env
+      WORKER_NAME: omniview-worker-zdns-ip-1
+      WORKER_TASK_TYPES: zdns_ip
+      WORKER_CONCURRENCY: 4
+  worker-zdns-ip-2:
+    <<: *worker-base
+    container_name: omniview-worker-zdns-ip-2
+    environment:
+      <<: *worker-env
+      WORKER_NAME: omniview-worker-zdns-ip-2
+      WORKER_TASK_TYPES: zdns_ip
+      WORKER_CONCURRENCY: 4
+
+  # 椒图安全扫描（2 个平台、389 台服务器，数据量大）— 3 个实例
+  worker-qax-1:
+    <<: *worker-base
+    container_name: omniview-worker-qax-1
+    environment:
+      <<: *worker-env
+      WORKER_NAME: omniview-worker-qax-1
+      WORKER_TASK_TYPES: qax
+      WORKER_CONCURRENCY: 4
+  worker-qax-2:
+    <<: *worker-base
+    container_name: omniview-worker-qax-2
+    environment:
+      <<: *worker-env
+      WORKER_NAME: omniview-worker-qax-2
+      WORKER_TASK_TYPES: qax
+      WORKER_CONCURRENCY: 4
+  worker-qax-3:
+    <<: *worker-base
+    container_name: omniview-worker-qax-3
+    environment:
+      <<: *worker-env
+      WORKER_NAME: omniview-worker-qax-3
+      WORKER_TASK_TYPES: qax
+      WORKER_CONCURRENCY: 4
+
+  # 鼎甲备份扫描（489 条备份记录，耗时较长）— 2 个实例
+  worker-dingjia-1:
+    <<: *worker-base
+    container_name: omniview-worker-dingjia-1
+    environment:
+      <<: *worker-env
+      WORKER_NAME: omniview-worker-dingjia-1
+      WORKER_TASK_TYPES: dingjia
+      WORKER_CONCURRENCY: 2
+  worker-dingjia-2:
+    <<: *worker-base
+    container_name: omniview-worker-dingjia-2
+    environment:
+      <<: *worker-env
+      WORKER_NAME: omniview-worker-dingjia-2
+      WORKER_TASK_TYPES: dingjia
+      WORKER_CONCURRENCY: 2
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    image: omniview-frontend:${OMNIVIEW_VERSION:-1.22.3}
+    container_name: omniview-frontend
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "${FRONTEND_HOST_PORT:-5173}:5173"
+    networks:
+      - omniview
+
+networks:
+  omniview:
+    name: omniview-network
+
+volumes:
+  mysql_data:
+    name: omniview-mysql-data

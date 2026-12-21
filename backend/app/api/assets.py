@@ -1,7 +1,7 @@
 """信息资产管理 — 部门资产查询、未关联资产、搜索。"""
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
-from sqlalchemy import text
+from sqlalchemy import text, bindparam
 
 from app.database import get_db
 from app.api.deps import get_current_user, require_admin, require_admin_or_dept
@@ -181,7 +181,9 @@ def sync_assets(db: Session = Depends(get_db), _=Depends(require_admin)):
     # 1. 将 vm_inventory 中新增的 VM 插入 asset_inventory（显式设为 unlinked）
     new_rows = db.execute(text(
         "INSERT IGNORE INTO asset_inventory (vm_name, claim_status) "
-        "SELECT vm_name, 'unlinked' FROM vm_inventory WHERE vm_name IS NOT NULL AND vm_name != ''"
+        "SELECT vm_name, 'unlinked' FROM vm_inventory "
+        "WHERE vm_name IS NOT NULL AND vm_name != '' "
+        "  AND (source_status IS NULL OR source_status = 'active')"
     ))
     db.commit()
     new_count = new_rows.rowcount
@@ -192,21 +194,9 @@ def sync_assets(db: Session = Depends(get_db), _=Depends(require_admin)):
     ))
     db.commit()
 
-    # 2. 清理 vm_inventory 中超过 30 天未更新的僵尸记录（可能来自已删除的 vCenter）
-    vm_stale = db.execute(text(
-        "DELETE FROM vm_inventory "
-        "WHERE updated_at < DATE_SUB(NOW(), INTERVAL 30 DAY)"
-    ))
-    db.commit()
-    vm_stale_count = vm_stale.rowcount
-
-    # 2b. 清理 asset_inventory 中在 vm_inventory 已不存在的记录
-    stale_rows = db.execute(text(
-        "DELETE FROM asset_inventory "
-        "WHERE vm_name NOT IN (SELECT vm_name FROM vm_inventory WHERE vm_name IS NOT NULL AND vm_name != '')"
-    ))
-    db.commit()
-    stale_count = stale_rows.rowcount
+    # 注意：不再按 updated_at 清理 VM，也不再删除 asset_inventory 记录。
+    # 系统不定期关机可能造成同步间隔超期，不能据此判定僵尸数据；
+    # vCenter 中缺失的 VM 由扫描任务软标记为 deleted_in_vcenter，管理信息只能由用户手动删除。
 
     # 3. 域名同步：有部门归属的VM → 复制负责人/部门/认领状态到 vm_inventory（域名通过IP匹配显示）
     domain_claimed = db.execute(text(
@@ -318,9 +308,7 @@ def sync_assets(db: Session = Depends(get_db), _=Depends(require_admin)):
         "SELECT COUNT(*) FROM asset_inventory WHERE claim_status = 'unlinked'"
     )).scalar() or 0
 
-    msg_parts = [f"同步完成：新增 {new_count} 个 VM，清理资产 {stale_count} 条"]
-    if vm_stale_count:
-        msg_parts.insert(1, f"清理过期VM {vm_stale_count} 条")
+    msg_parts = [f"同步完成：新增 {new_count} 个 VM"]
     if domain_count:
         msg_parts.append(f"域名同步 {domain_count} 条")
     if is_synced:
@@ -434,19 +422,56 @@ def sync_assets(db: Session = Depends(get_db), _=Depends(require_admin)):
     # 标记扫描日志成功
     now_end = dt.now(tz8).replace(tzinfo=None)
     sl.status = SST.success
-    sl.hosts_found = new_count + stale_count + domain_count + is_synced + is_manager_synced
+    sl.hosts_found = new_count + domain_count + is_synced + is_manager_synced
     sl.completed_at = now_end
     sl.duration_seconds = round((now_end - now_start).total_seconds(), 1)
     db.commit()
 
     return {
         "message": "，".join(msg_parts),
-        "new": new_count, "stale": stale_count, "vm_stale": vm_stale_count,
+        "new": new_count, "stale": 0, "vm_stale": 0,
         "domain_claimed": domain_count, "is_synced": is_synced,
         "is_manager_synced": is_manager_synced,
         "di_count": di_count,
         "total": ai_after, "unlinked": unlinked,
     }
+
+
+@router.post("/batch-delete")
+def batch_delete_vms(body: dict, db: Session = Depends(get_db), _=Depends(require_admin)):
+    """管理员手动删除已从 vCenter 删除的虚拟机记录（同时删除其资产管理记录）。"""
+    raw_ids = body.get("ids", [])
+    id_list = sorted({int(i) for i in raw_ids if str(i).isdigit()})
+    if not id_list:
+        raise HTTPException(400, "请选择虚拟机")
+    rows = db.execute(
+        text("SELECT id, vm_name, source_status FROM vm_inventory WHERE id IN :ids")
+        .bindparams(bindparam("ids", expanding=True)),
+        {"ids": id_list},
+    ).fetchall()
+    if not rows:
+        raise HTTPException(404, "虚拟机不存在")
+    deletable = [r for r in rows if (r.source_status or "active") == "deleted_in_vcenter"]
+    skipped = len(rows) - len(deletable)
+    if not deletable:
+        raise HTTPException(400, "仅允许手动删除已从 vCenter 删除的虚拟机")
+    names = sorted({r.vm_name for r in deletable if r.vm_name})
+    del_ids = [r.id for r in deletable]
+    if names:
+        db.execute(
+            text("DELETE FROM asset_inventory WHERE vm_name IN :names")
+            .bindparams(bindparam("names", expanding=True)),
+            {"names": names},
+        )
+    db.execute(
+        text("DELETE FROM vm_inventory WHERE id IN :ids")
+        .bindparams(bindparam("ids", expanding=True)),
+        {"ids": del_ids},
+    )
+    db.commit()
+    suffix = f"，跳过 {skipped} 个正常状态的虚拟机" if skipped else ""
+    return {"message": f"已删除 {len(deletable)} 个已从 vCenter 删除的虚拟机记录{suffix}",
+            "deleted": len(deletable), "skipped": skipped}
 
 
 @router.post("/batch-cancel")
@@ -951,6 +976,9 @@ def _enrich_vms(db: Session, vm_rows: list) -> list[dict]:
             "remark": r.remark or "",
             "claim_status": r.claim_status or "unlinked",
             "claimed_at": r.claimed_at.isoformat() if hasattr(r, "claimed_at") and r.claimed_at else None,
+            "source_status": getattr(r, "source_status", None) or "active",
+            "deleted_in_vcenter_at": r.deleted_in_vcenter_at.isoformat() if hasattr(r, "deleted_in_vcenter_at") and r.deleted_in_vcenter_at else None,
+            "last_seen_at": r.last_seen_at.isoformat() if hasattr(r, "last_seen_at") and r.last_seen_at else None,
             "f5_public_ips": ",".join(sorted(f5_ips)) if f5_ips else "",
             "f5_domains": ",".join(sorted(f5_doms)) if f5_doms else "",
             "switch_ips": ",".join(sw_ips) if sw_ips else "",
@@ -975,6 +1003,7 @@ def get_dept_vms(
     os_name: str = Query("", max_length=128),
     network_name: str = Query("", max_length=256),
     vm_folder: str = Query("", max_length=256),
+    source_status: str = Query("", max_length=24, description="资产状态: active/deleted_in_vcenter"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -1058,6 +1087,8 @@ def get_dept_vms(
         all_items = [it for it in all_items if network_name.lower() in (it["network_name"] or "").lower()]
     if vm_folder:
         all_items = [it for it in all_items if vm_folder.lower() in (it["vm_folder"] or "").lower()]
+    if source_status:
+        all_items = [it for it in all_items if (it.get("source_status") or "active") == source_status]
 
     all_items.sort(key=lambda x: (
         (x.get("resource_pool") or "").lower(),

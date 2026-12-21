@@ -94,6 +94,10 @@
                   <el-option label="已认领" value="yes" />
                   <el-option label="未认领" value="no" />
                 </el-select>
+                <el-select v-model="vmLifecycleFilter" placeholder="资产状态" clearable size="small" style="width:110px" @change="vmPage=1;loadVMs()">
+                  <el-option label="正常" value="active" />
+                  <el-option label="vCenter已删除" value="deleted_in_vcenter" />
+                </el-select>
                 <el-select v-model="vmQaxFilter" placeholder="安全" clearable size="small" style="width:80px" @change="vmPage=1;loadVMs()">
                   <el-option label="是" value="yes"/><el-option label="否" value="no"/>
                 </el-select>
@@ -115,11 +119,18 @@
                 <el-button type="danger" size="small" :disabled="selectedVMs.length===0" @click="handleCancelClaim">申请注销</el-button>
                 <el-button size="small" :disabled="selectedVMs.length===0" @click="handleUncancelClaim">撤销注销</el-button>
                 <el-button v-if="authStore.isDeptAdmin" type="primary" size="small" :disabled="selectedVMs.length===0" @click="showAssignDialog(selectedVMs)">指派选中</el-button>
+                <el-button v-if="authStore.isAdmin" type="danger" plain size="small" :disabled="deletableSelectedCount===0" @click="handleDeleteVMs">删除已删除VM</el-button>
               </div>
               <div class="total-info">共 {{ vmTotal }} 条，已选 {{ selectedVMs.length }} 条</div>
               <el-table ref="vmTableRef" :data="vmList" v-loading="vmLoading" stripe size="small" max-height="calc(100vh - 400px)" @selection-change="onVMSelect" @row-click="onVMRowClick" @sort-change="onVMSort" :default-sort="{prop:'resource_pool',order:'ascending'}" :row-class-name="rowClass">
                 <el-table-column type="selection" width="35" fixed />
                 <el-table-column prop="vm_name" label="名称" width="150" show-overflow-tooltip sortable="custom" fixed />
+                <el-table-column label="资产状态" width="105">
+                  <template #default="{ row }">
+                    <el-tag v-if="row.source_status === 'deleted_in_vcenter'" type="danger" size="small" effect="dark">已删除</el-tag>
+                    <el-tag v-else type="success" size="small">正常</el-tag>
+                  </template>
+                </el-table-column>
                 <el-table-column prop="power_state" label="电源" width="65" sortable="custom">
                   <template #default="{ row }">
                     <el-tag :type="row.power_state === 'poweredOn' ? 'success' : 'info'" size="small">{{ row.power_state === 'poweredOn' ? '开' : '关' }}</el-tag>
@@ -504,6 +515,7 @@ const vmList = ref([])
 const vmLoading = ref(false)
 const filterOptions = ref({ power_states: [], os_names: [], networks: [], folders: [] })
 const vmSearch = ref('')
+const vmLifecycleFilter = ref('')
 const vmClaimFilter = ref('')
 const vmQaxFilter = ref('')
 const vmBackupFilter = ref('')
@@ -621,6 +633,27 @@ const claimSubmitting = ref(false)
 const selectedVMs = ref([])
 function rowClass({row}) { return selectedVMs.value.some(v => v.id === row.id) ? 'vm-row-selected' : '' }
 function onVMSelect(val) { selectedVMs.value = val; highlightFolderNode(val) }
+const deletableSelectedCount = computed(() => selectedVMs.value.filter(v => v.source_status === 'deleted_in_vcenter').length)
+async function handleDeleteVMs() {
+  const ids = selectedVMs.value.filter(v => v.source_status === 'deleted_in_vcenter').map(v => v.id).filter(Boolean)
+  if (!ids.length) return ElMessage.warning('请选择已从 vCenter 删除的虚拟机')
+  try {
+    await ElMessageBox.confirm(
+      `确定永久删除选中的 ${ids.length} 条“已删除”虚拟机记录吗？删除后其部门、管理员等管理信息也将一并删除，且无法恢复。`,
+      '删除确认',
+      { type: 'warning', confirmButtonText: '确定删除', cancelButtonText: '取消' }
+    )
+  } catch { return }
+  try {
+    const res = await api.post('/assets/batch-delete', { ids })
+    ElMessage.success(res.data?.message || '删除成功')
+    selectedVMs.value = []
+    await loadVMs()
+    await loadTree()
+  } catch (e) {
+    ElMessage.error(e.response?.data?.detail || '删除失败')
+  }
+}
 const vmTableRef = ref(null)
 function onVMRowClick(row) { vmTableRef.value?.toggleRowSelection(row) }
 
@@ -850,6 +883,7 @@ async function handleNodeClick(data) {
   vmPage.value = 1
   vmSearch.value = ''
   vmPowerFilter.value = ''
+  vmLifecycleFilter.value = ''
   vmOsFilter.value = ''
   vmNetFilter.value = ''
   vmFolderFilter.value = ''
@@ -887,7 +921,7 @@ async function loadVMs() {
       has_qax: vmQaxFilter.value, has_backup: vmBackupFilter.value,
       power_state: vmPowerFilter.value,
       os_name: vmOsFilter.value, network_name: vmNetFilter.value,
-      vm_folder: vmFolderFilter.value,
+      vm_folder: vmFolderFilter.value, source_status: vmLifecycleFilter.value,
     })
     vmList.value = res.items
     vmTotal.value = res.total

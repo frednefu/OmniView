@@ -39,6 +39,11 @@ class VMInventory(Base):
     claimed_by = Column(Integer, ForeignKey("users.id"), nullable=True, comment="认领人")
     claimed_at = Column(DateTime, nullable=True, comment="认领时间")
 
+    # vCenter 同步生命周期字段：vCenter 中不存在时仅软标记，不删除记录及管理信息
+    source_status = Column(String(24), default="active", server_default="active", comment="active/deleted_in_vcenter")
+    deleted_in_vcenter_at = Column(DateTime, nullable=True, comment="从 vCenter 中缺失的时间")
+    last_seen_at = Column(DateTime, nullable=True, comment="最近一次 vCenter 扫描确认存在的时间")
+
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
 

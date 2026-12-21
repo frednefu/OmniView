@@ -476,6 +476,7 @@ def _fill_ips_from_mac(db, vcenter_id: int):
 
     vms = db.query(VMInventory).filter(
         VMInventory.vcenter_id == vcenter_id,
+        VMInventory.source_status == "active",
         (VMInventory.ip_address == "") | (VMInventory.ip_address.is_(None)),
         VMInventory.mac_address != "",
         VMInventory.mac_address.isnot(None),
@@ -598,8 +599,9 @@ async def _run_vcenter_scan_async(vcenter_id: int, scan_log_id: int | None = Non
                         len(rows) + len(esxi_hosts) + len(datastores))
             update_progress(scan_log_id, 35, "开始写入数据库")
 
-        # 新 session 写数据（快照 → DELETE → INSERT → diff → 历史）
+        # 新 session 写数据（快照 → Upsert → 缺失软标记 → diff → 历史）
         write_db = SessionLocal()
+        scan_time = datetime.now()
         try:
             # 快照旧 VM 数据
             old_rows = write_db.query(VMInventory).filter(
@@ -634,39 +636,57 @@ async def _run_vcenter_scan_async(vcenter_id: int, scan_log_id: int | None = Non
                 ).first()
                 if existing:
                     for k, v in r.items():
-                        if hasattr(existing, k) and k not in ("id", "department_id", "owner_user_id", "claim_status", "claimed_by", "claimed_at"):
+                        if hasattr(existing, k) and k not in (
+                            "id", "department_id", "owner_user_id", "claim_status",
+                            "claimed_by", "claimed_at", "source_status",
+                            "deleted_in_vcenter_at", "last_seen_at",
+                        ):
                             setattr(existing, k, v)
+                    # 已重新出现在 vCenter 中：恢复正常状态并保留原有管理信息
+                    existing.source_status = "active"
+                    existing.deleted_in_vcenter_at = None
+                    existing.last_seen_at = scan_time
                 elif old:
                     r["department_id"] = old.department_id
                     r["owner_user_id"] = old.owner_user_id
                     r["claim_status"] = old.claim_status or "unlinked"
                     r["claimed_by"] = old.claimed_by
                     r["claimed_at"] = old.claimed_at
+                    r["source_status"] = "active"
+                    r["deleted_in_vcenter_at"] = None
+                    r["last_seen_at"] = scan_time
                     write_db.add(VMInventory(vcenter_id=vcenter_id, **r))
                 else:
+                    r["source_status"] = "active"
+                    r["deleted_in_vcenter_at"] = None
+                    r["last_seen_at"] = scan_time
                     write_db.add(VMInventory(vcenter_id=vcenter_id, **r))
-            # 删除已不在 vCenter 中的旧 VM（记录变更历史）
+            # 已不在 vCenter 中的 VM：仅软标记为“已删除”，保留记录及部门/管理员/认领/注销标记
             new_names = {r.get("vm_name") for r in rows}
             deleted_vms = []
-            for old_r in old_rows:
-                if old_r.vm_name not in new_names:
-                    deleted_vms.append({"vm_name": old_r.vm_name, "ip": old_r.ip_address, "folder": old_r.vm_folder})
-                    write_db.delete(old_r)
-            if deleted_vms:
-                # 记录到变更历史
-                try:
-                    from app.models.history import History
-                    for dv in deleted_vms:
-                        h = History(
-                            source_type="vcenter", source_id=vcenter_id, source_name=vc.name,
-                            change_type="delete", item_key=dv["vm_name"],
-                            old_value=f"IP:{dv['ip']} Folder:{dv['folder']}",
-                            new_value="已从vCenter移除"
-                        )
-                        write_db.add(h)
-                except Exception:
-                    pass  # 历史记录失败不影响主流程
-                append_log(scan_log_id, f"删除 {len(deleted_vms)} 个已不存在的 VM: {', '.join(d['vm_name'] for d in deleted_vms[:10])}")
+            if rows:
+                for old_r in old_by_key.values():
+                    if old_r.vm_name not in new_names and (old_r.source_status or "active") != "deleted_in_vcenter":
+                        old_r.source_status = "deleted_in_vcenter"
+                        old_r.deleted_in_vcenter_at = scan_time
+                        deleted_vms.append({"vm_name": old_r.vm_name, "ip": old_r.ip_address, "folder": old_r.vm_folder})
+                if deleted_vms:
+                    # 记录到变更历史
+                    try:
+                        from app.models.history import History, ChangeType
+                        for dv in deleted_vms:
+                            h = History(
+                                source_type="vcenter", source_id=vcenter_id, source_name=vc.name,
+                                change_type=ChangeType.deleted, item_key=dv["vm_name"],
+                                old_value=f"IP:{dv['ip']} Folder:{dv['folder']}",
+                                new_value="已从vCenter移除（软标记）"
+                            )
+                            write_db.add(h)
+                    except Exception:
+                        pass  # 历史记录失败不影响主流程
+                    append_log(scan_log_id, f"标记 {len(deleted_vms)} 个 VM 为已从 vCenter 删除（保留记录与管理信息）: {', '.join(d['vm_name'] for d in deleted_vms[:10])}")
+            elif scan_log_id:
+                append_log(scan_log_id, "本次采集结果为空，跳过“已删除”标记以免误删")
             if scan_log_id:
                 finish_step(step2_id, "success", len(rows), len(rows))
                 update_progress(scan_log_id, 50, "VM 清单写入完成")

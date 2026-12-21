@@ -232,16 +232,13 @@ def _asset_sync_job():
     try:
         r = db.execute(text(
             "INSERT IGNORE INTO asset_inventory (vm_name, claim_status) "
-            "SELECT vm_name, 'unlinked' FROM vm_inventory WHERE vm_name IS NOT NULL AND vm_name != ''"
+            "SELECT vm_name, 'unlinked' FROM vm_inventory "
+            "WHERE vm_name IS NOT NULL AND vm_name != '' "
+            "  AND (source_status IS NULL OR source_status = 'active')"
         ))
-        # 清理超过30天未更新的僵尸VM
-        vs = db.execute(text(
-            "DELETE FROM vm_inventory WHERE updated_at < DATE_SUB(NOW(), INTERVAL 30 DAY)"
-        ))
-        d = db.execute(text(
-            "DELETE FROM asset_inventory "
-            "WHERE vm_name NOT IN (SELECT vm_name FROM vm_inventory WHERE vm_name IS NOT NULL AND vm_name != '')"
-        ))
+        # 注意：不再按 updated_at 清理 VM，也不再删除 asset_inventory 记录。
+        # 系统可能不定期关机导致同步间隔超期；vCenter 中缺失的 VM 由 vCenter 扫描软标记为
+        # deleted_in_vcenter，管理信息（部门/管理员/认领/注销）必须始终保留，只能由用户手动删除。
         # 域名同步
         dc = db.execute(text(
             "UPDATE vm_inventory v JOIN asset_inventory a ON v.vm_name = a.vm_name "
@@ -319,17 +316,13 @@ def _asset_sync_job():
         # 更新扫描日志为成功
         now_end = datetime.now(tz8).replace(tzinfo=None)
         scan_log.status = ScanStatus.success
-        scan_log.hosts_found = getattr(r, 'rowcount', 0) + getattr(vs, 'rowcount', 0) + getattr(d, 'rowcount', 0) + getattr(dc, 'rowcount', 0) + mgr_synced
+        scan_log.hosts_found = getattr(r, 'rowcount', 0) + getattr(dc, 'rowcount', 0) + mgr_synced
         scan_log.completed_at = now_end
         scan_log.duration_seconds = round((now_end - now8).total_seconds(), 1) if now8 else None
         db.commit()
         rc = getattr(r, 'rowcount', 0)
         if rc > 0:
             logger.info(f"资产同步：新增 {rc} 个 VM")
-        if getattr(vs, 'rowcount', 0) > 0:
-            logger.info(f"资产同步：清理 {getattr(vs, 'rowcount', 0)} 条过期VM")
-        if getattr(d, 'rowcount', 0) > 0:
-            logger.info(f"资产同步：清理 {getattr(d, 'rowcount', 0)} 条僵尸记录")
         if getattr(dc, 'rowcount', 0) > 0:
             logger.info(f"资产同步：域名认领 {getattr(dc, 'rowcount', 0)} 条")
         if mgr_synced > 0:

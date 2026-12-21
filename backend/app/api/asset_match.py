@@ -36,6 +36,7 @@ def _run_match_owner():
             "LEFT JOIN departments d ON a.department_id = d.id "
             "WHERE a.department_id IS NOT NULL AND a.owner_user_id IS NULL "
             "AND a.claim_status = 'auto' "
+            "AND (v.source_status IS NULL OR v.source_status != 'deleted_in_vcenter') "
             "AND v.remark IS NOT NULL AND v.remark != ''"
         )).fetchall()
 
@@ -262,6 +263,7 @@ def preview_match(db: Session = Depends(get_db), _=Depends(require_admin)):
         "SELECT v.id, v.vm_name, v.vm_folder, v.resource_pool FROM vm_inventory v "
         "LEFT JOIN asset_inventory a ON v.vm_name = a.vm_name "
         "WHERE (a.id IS NULL OR a.claim_status = 'unlinked') "
+        "AND (v.source_status IS NULL OR v.source_status != 'deleted_in_vcenter') "
         "AND ((v.vm_folder IS NOT NULL AND v.vm_folder != '') OR (v.resource_pool IS NOT NULL AND v.resource_pool != ''))"
     )).fetchall()
     items = []
@@ -279,6 +281,7 @@ def execute_match(db: Session = Depends(get_db), _=Depends(require_admin)):
         "SELECT v.id, v.vm_name, v.vm_folder, v.resource_pool FROM vm_inventory v "
         "LEFT JOIN asset_inventory a ON v.vm_name = a.vm_name "
         "WHERE (a.id IS NULL OR a.claim_status = 'unlinked') "
+        "AND (v.source_status IS NULL OR v.source_status != 'deleted_in_vcenter') "
         "AND ((v.vm_folder IS NOT NULL AND v.vm_folder != '') OR (v.resource_pool IS NOT NULL AND v.resource_pool != ''))"
     )).fetchall()
     details = []
