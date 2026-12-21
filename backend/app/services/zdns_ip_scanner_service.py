@@ -5,6 +5,8 @@ import platform
 import subprocess
 from datetime import datetime
 
+from sqlalchemy import update
+
 from app.database import SessionLocal
 from app.models.zdns import ZDNSDevice, ZDNSDomainMap
 from app.models.scan_result import ScanResult
@@ -132,13 +134,16 @@ async def _run_zdns_ip_scan_async(zdns_device_id: int, scan_log_id: int | None =
         device.last_ip_scan_error = None
         db.commit()
 
-        # 获取该设备所有域名映射 IP（去重非空）
-        rows = db.query(ZDNSDomainMap).filter(
+        # 仅取 ip_address 列，不加载 ORM 实体：
+        # Ping 探测耗时较长，期间 ZDNS 域名扫描可能删除并重建 zdns_domain_map 记录，
+        # 持有 ORM 对象会在 commit 时触发 StaleDataError / ObjectDeletedError。
+        ip_rows = db.query(ZDNSDomainMap.ip_address).filter(
             ZDNSDomainMap.zdns_device_id == zdns_device_id,
             ZDNSDomainMap.ip_address != "",
         ).all()
+        row_ips = [r[0] for r in ip_rows]
 
-        if not rows:
+        if not row_ips:
             device.last_ip_scan_status = "success"
             device.last_ip_scan_time = dt.now()
             device.last_ip_scan_duration = 0.0
@@ -148,7 +153,7 @@ async def _run_zdns_ip_scan_async(zdns_device_id: int, scan_log_id: int | None =
                 _finish_scan_log(scan_log_id, 0, 0)
             return
 
-        unique_ips = list(set(r.ip_address for r in rows))
+        unique_ips = list(set(row_ips))
 
         if scan_log_id:
             update_progress(scan_log_id, 5, f"查询已知在线 IP (共 {len(unique_ips)} 个)")
@@ -192,11 +197,6 @@ async def _run_zdns_ip_scan_async(zdns_device_id: int, scan_log_id: int | None =
             append_log(scan_log_id, f"已知在线: {len(known_online)} 个")
             append_log(scan_log_id, f"待 Ping: IPv4={len(ipv4_ips)} IPv6={len(ipv6_ips)}")
             update_progress(scan_log_id, 20, f"待 Ping {len(ips_to_ping)} 个 IP")
-
-        # 为已知在线的 IP 更新状态
-        for r in rows:
-            if r.ip_address in known_online:
-                r.ip_status = "online"
 
         ping_results = {}
         step1_id = None
@@ -250,57 +250,47 @@ async def _run_zdns_ip_scan_async(zdns_device_id: int, scan_log_id: int | None =
                 v6_online = sum(1 for ip in ipv6_ips if ping_results.get(ip) is True)
                 append_log(scan_log_id, f"IPv6 Ping 完成: 在线 {v6_online}, 离线 {len(ipv6_ips) - v6_online}")
 
-        # 应用 ping 结果（使用原生 SQL 批量更新，避免 ORM StaleDataError）
+        # 应用 ping 结果：使用 Core 批量 UPDATE，不依赖 ORM 对象状态，
+        # 即使探测期间映射记录被 ZDNS 扫描重建，也能正确更新新记录且不会抛出 StaleDataError。
         pending_count = 0
-        from sqlalchemy import text as sa_text
         online_ips = []
         offline_ips = []
         pending_ips = []
-        for r in rows:
-            if r.ip_address in ping_results:
+        known_online_ips = []
+        for ip in row_ips:
+            if ip in known_online:
+                known_online_ips.append(ip)
+            if ip in ping_results:
                 total_checked += 1
-                result = ping_results[r.ip_address]
+                result = ping_results[ip]
                 if result is True:
-                    online_ips.append(r.ip_address)
+                    online_ips.append(ip)
                     online_count += 1
                 elif result is None:
-                    pending_ips.append(r.ip_address)
+                    pending_ips.append(ip)
                     pending_count += 1
                 else:
-                    offline_ips.append(r.ip_address)
+                    offline_ips.append(ip)
                     offline_count += 1
 
-        # 批量原生 SQL UPDATE（不依赖 ORM session 状态，避免并发冲突）
-        try:
-            if online_ips:
-                db.execute(sa_text(
-                    "UPDATE zdns_domain_map SET ip_status='online' WHERE ip_address IN :ips"
-                ), {"ips": tuple(online_ips)})
-            if offline_ips:
-                db.execute(sa_text(
-                    "UPDATE zdns_domain_map SET ip_status='offline' WHERE ip_address IN :ips"
-                ), {"ips": tuple(offline_ips)})
-            if pending_ips:
-                db.execute(sa_text(
-                    "UPDATE zdns_domain_map SET ip_status='pending' WHERE ip_address IN :ips"
-                ), {"ips": tuple(pending_ips)})
-            db.commit()
-        except Exception:
-            db.rollback()
-            # 回退到 ORM 逐条更新
-            for r in rows:
-                if r.ip_address in ping_results:
-                    result = ping_results[r.ip_address]
-                    try:
-                        if result is True:
-                            r.ip_status = "online"
-                        elif result is None:
-                            r.ip_status = "pending"
-                        else:
-                            r.ip_status = "offline"
-                        db.flush()
-                    except Exception:
-                        db.rollback()
+        def _set_ip_status(ips: list[str], status: str):
+            if not ips:
+                return
+            db.execute(
+                update(ZDNSDomainMap)
+                .where(
+                    ZDNSDomainMap.zdns_device_id == zdns_device_id,
+                    ZDNSDomainMap.ip_address.in_(list(set(ips))),
+                )
+                .values(ip_status=status)
+                .execution_options(synchronize_session=False)
+            )
+
+        _set_ip_status(known_online_ips, "online")
+        _set_ip_status(online_ips, "online")
+        _set_ip_status(offline_ips, "offline")
+        _set_ip_status(pending_ips, "pending")
+        db.commit()
 
         if scan_log_id and step1_id:
             finish_step(step1_id, "success", len(ips_to_ping), len(ips_to_ping))
