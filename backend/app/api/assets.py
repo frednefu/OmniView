@@ -1053,7 +1053,11 @@ def get_dept_vms(
 
     rows = q.fetchall()
     if visible_depts is not None:
-        rows = [r for r in rows if r.department_id in visible_depts]
+        if dept_id == 0:
+            # 未关联资产：未归属部门的数据对所有用户可见（属于待认领范围）
+            rows = [r for r in rows if r.department_id is None or r.department_id in visible_depts]
+        else:
+            rows = [r for r in rows if r.department_id in visible_depts]
     all_items = _enrich_vms(db, rows)
     if search:
         kw = search.lower()
@@ -1185,10 +1189,62 @@ def get_dept_domains(
         # 填充物理认领字段到 owner_name
         for d in results:
             if d.get("owner_name") and not d.get("dept_name") and d.get("department_id"):
-                from app.models.department import Department
                 dept = db.query(Department).get(d["department_id"])
                 if dept: d["dept_name"] = dept.dwmc
         # 补充信息系统域名
+        _supplement_is_domains(db, results, dept_id)
+    elif dept_id == -2:
+        # 全部：与 ZDNS 同步清单保持一致（以 domain_inventory 物理表为主，保留已有认领/标记字段）
+        results = _collect_domains(db)
+        seen_all = {d["domain_name"].lower() for d in results if d.get("domain_name")}
+        # ZDNS 已同步但尚未写入物理表的域名（防止同步延迟导致清单缺失）
+        zdns_rows = db.execute(text(
+            "SELECT DISTINCT domain_name, record_type, ip_address FROM zdns_domain_map "
+            "WHERE domain_name IS NOT NULL AND domain_name != ''"
+        )).fetchall()
+        for r in zdns_rows:
+            name = (r.domain_name or "").strip()
+            if _should_skip_domain(name):
+                continue
+            key = name.lower()
+            if key in seen_all:
+                continue
+            seen_all.add(key)
+            results.append({
+                "domain_name": name, "record_type": r.record_type or "",
+                "ip_address": r.ip_address or "", "source": "ZDNS",
+                "vm_name": None, "vm_id": None, "source_type": "",
+                "owner_user_id": None, "owner_name": "",
+                "department_id": None, "claim_status": "auto",
+            })
+        # 全量 VM IP → VM 关联（仅补充展示字段，不修改认领数据）
+        dept_names = {d.id: d.dwmc for d in db.query(Department).all()}
+        vm_rows = db.execute(text(
+            "SELECT v.ip_address, v.vm_name, v.id, d.dwmc as dept_name "
+            "FROM vm_inventory v LEFT JOIN asset_inventory a ON v.vm_name=a.vm_name "
+            "LEFT JOIN departments d ON a.department_id = d.id"
+        )).fetchall()
+        vm_by_ip = {}
+        for r in vm_rows:
+            for ip in (r.ip_address or "").split(","):
+                ip = ip.strip()
+                if ip and ip not in vm_by_ip:
+                    vm_by_ip[ip] = (r.vm_name, r.id, r.dept_name or "")
+        for d in results:
+            if d.get("department_id") and not d.get("dept_name"):
+                d["dept_name"] = dept_names.get(d["department_id"], "")
+            ip = (d.get("ip_address") or "").strip()
+            vi = vm_by_ip.get(ip)
+            if vi:
+                if not d.get("vm_name"):
+                    d["vm_name"] = vi[0]
+                if d.get("vm_id") is None:
+                    d["vm_id"] = vi[1]
+                if not d.get("source_type"):
+                    d["source_type"] = "vm"
+                if not d.get("dept_name") and vi[2]:
+                    d["dept_name"] = vi[2]
+        # 补充信息系统域名（与物理表去重）
         _supplement_is_domains(db, results, dept_id)
     else:
         if visible is not None and dept_id not in visible:
@@ -1253,6 +1309,30 @@ def get_dept_domains(
             })
             seen_doms.add(key)
 
+        # 补充已归属本部门的域名（domain_inventory.department_id 在本部门范围内，保留已有认领/标记）
+        dept_di_rows = db.execute(text(
+            f"SELECT di.domain_name, di.record_type, di.ip_address, di.owner_name, di.owner_user_id, "
+            f"di.department_id, di.claim_status, di.source_type, di.vm_name, d.dwmc as dept_name "
+            f"FROM domain_inventory di LEFT JOIN departments d ON di.department_id=d.id "
+            f"WHERE di.department_id IN ({placeholders})"
+        )).fetchall()
+        for r in dept_di_rows:
+            key = r.domain_name.lower() if r.domain_name else ""
+            if not key or key in seen_doms:
+                continue
+            results.append({
+                "domain_name": r.domain_name, "record_type": r.record_type,
+                "ip_address": r.ip_address, "source": "ZDNS",
+                "vm_name": r.vm_name or "", "vm_id": None,
+                "owner_name": r.owner_name or "",
+                "owner_user_id": r.owner_user_id,
+                "department_id": r.department_id,
+                "dept_name": r.dept_name or "",
+                "source_type": r.source_type or "dept",
+                "claim_status": r.claim_status or "",
+            })
+            seen_doms.add(key)
+
     if search:
         kw = search.lower()
         results = [d for d in results if kw in d["domain_name"].lower() or kw in (d["ip_address"] or "").lower()
@@ -1287,13 +1367,15 @@ def get_dept_systems(
     q = db.query(InfoSystem)
     # 普通用户：本单位 + (自己是管理员 或 未分配)；部门管理员：本处级单位全部
     if not _is_admin_user(current_user):
-        visible = _get_visible_dept_ids(db, current_user)
-        if visible is not None:
-            q = q.filter(InfoSystem.dept_id.in_(visible))
-        else:
-            dept = getattr(current_user, 'department_id', None)
-            if dept:
-                q = q.filter((InfoSystem.dept_id == dept) | (InfoSystem.dept_id == None))
+        # 未关联资产（dept_id=0）：未归属部门的数据对所有用户可见，不按部门过滤
+        if dept_id != 0:
+            visible = _get_visible_dept_ids(db, current_user)
+            if visible is not None:
+                q = q.filter(InfoSystem.dept_id.in_(visible))
+            else:
+                dept = getattr(current_user, 'department_id', None)
+                if dept:
+                    q = q.filter((InfoSystem.dept_id == dept) | (InfoSystem.dept_id == None))
         if not _is_dept_admin_or_admin(current_user):
             uid = str(current_user.gh or current_user.id)
             q = q.filter((InfoSystem.manager_gh == uid) | (InfoSystem.manager_gh == None) | (InfoSystem.manager_gh == ""))

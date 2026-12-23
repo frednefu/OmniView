@@ -32,6 +32,18 @@ const routes = [
         meta: { title: '待办任务' },
       },
       {
+        path: 'task-overview/vms',
+        name: 'TaskVMList',
+        component: () => import('@/views/TaskVMList.vue'),
+        meta: { title: '我的虚拟机安全状态' },
+      },
+      {
+        path: 'task-overview/vm',
+        name: 'TaskVMDetail',
+        component: () => import('@/views/TaskVMDetail.vue'),
+        meta: { title: '虚拟机安全详情' },
+      },
+      {
         path: 'switches',
         name: 'Switches',
         component: () => import('@/views/SwitchList.vue'),
@@ -132,6 +144,12 @@ const routes = [
         name: 'History',
         component: () => import('@/views/History.vue'),
         meta: { title: '历史记录' },
+      },
+      {
+        path: 'sys/settings',
+        name: 'SystemSettings',
+        component: () => import('@/views/system/SystemSettings.vue'),
+        meta: { title: '系统配置', admin: true },
       },
       {
         path: 'sys/api-config',

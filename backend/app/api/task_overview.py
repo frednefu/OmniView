@@ -303,7 +303,6 @@ def get_task_overview(
         FROM vm_inventory v
         LEFT JOIN asset_inventory a ON a.vm_name=v.vm_name
         LEFT JOIN users u ON a.owner_user_id = u.id
-        {vm_join.replace('JOIN ','') if vm_join else ''}
         {_w(vm_where)}
     """ if not is_admin else """
         SELECT v.vm_name, v.power_state, COALESCE(u.name, u.username) as owner_name

@@ -155,6 +155,10 @@
               <el-icon><Setting /></el-icon>
               <span>系统管理</span>
             </template>
+            <el-menu-item index="/sys/settings">
+              <el-icon><Setting /></el-icon>
+              <span>系统配置</span>
+            </el-menu-item>
             <el-menu-item index="/sys/api-config">
               <el-icon><Coin /></el-icon>
               <span>API 配置</span>
@@ -295,6 +299,8 @@ const pageTitle = computed(() => {
   const titles = {
     '/dashboard': '仪表盘',
     '/task-overview': '待办任务',
+    '/task-overview/vms': '我的虚拟机安全状态',
+    '/task-overview/vm': '虚拟机安全详情',
     '/switches': '交换机管理',
     '/vcenters': 'vCenter 管理',
     '/f5': 'F5 管理',
@@ -310,6 +316,7 @@ const pageTitle = computed(() => {
     '/profile': '个人设置',
     '/search': '搜索结果',
     '/dingjia': '鼎甲备份管理',
+    '/sys/settings': '系统配置',
     '/sys/api-config': 'API 配置',
     '/sys/assets': '信息资产管理',
     '/sys/info-systems': '信息系统维护',

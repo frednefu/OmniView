@@ -1,303 +1,563 @@
 <template>
   <div class="task-overview">
     <div class="page-header">
-      <h2>待办任务</h2>
-      <el-button text @click="refresh"><el-icon><Refresh /></el-icon> 刷新</el-button>
+      <div class="header-left">
+        <h2>待办任务</h2>
+        <span v-if="personal?.dept?.name" class="scope-pill">{{ personal.dept.name }}</span>
+      </div>
+      <div class="header-right">
+        <span v-if="personal?.user" class="greeting">你好，{{ personal.user.name || personal.user.gh }}</span>
+        <el-button text @click="refresh" :loading="loading"><el-icon><Refresh /></el-icon> 刷新</el-button>
+      </div>
     </div>
 
     <div v-loading="loading">
-      <!-- ═══════════ 管理员：各部门明细 ═══════════ -->
-      <template v-if="authStore.isAdmin && data">
-        <h3 class="section-title">部门汇总信息</h3>
-        <el-table :data="data.dept_details" stripe max-height="500" size="small" :default-sort="{prop:'vm',order:'descending'}">
-          <el-table-column prop="dept_name" label="部门" min-width="160" show-overflow-tooltip sortable />
-          <el-table-column label="虚拟机" width="140" align="center" prop="vm" sortable>
-            <template #default="{row}">
-              <el-link type="primary" :underline="false" @click="goDept(row.dept_id, row.dept_name, 'vm')">{{ row.vm }}</el-link>
-              <span style="font-size:11px;color:#909399;white-space:nowrap">（<el-link type="success" :underline="false" @click="goDept(row.dept_id, row.dept_name, 'vm_on')" style="font-size:11px">{{ row.vm_on || 0 }}开</el-link>/<el-link type="danger" :underline="false" @click="goDept(row.dept_id, row.dept_name, 'vm_off')" style="font-size:11px">{{ row.vm_off || 0 }}关</el-link>）</span>
+      <!-- ═══════════ 一、待认领事项 ═══════════ -->
+      <template v-if="personal">
+        <h3 class="section-title">待认领事项 <span class="section-sub">本单位尚未认领的资产，点击前往认领</span></h3>
+        <el-row :gutter="16" class="card-row">
+          <el-col :xs="24" :sm="8">
+            <div class="todo-card todo-vm" @click="goClaim('vm')">
+              <div class="todo-icon"><el-icon :size="24"><Monitor /></el-icon></div>
+              <div class="todo-body">
+                <div class="todo-label">待认领虚拟机</div>
+                <div class="todo-count">{{ personal.todo.vm_unclaimed }}<span class="unit">台</span></div>
+                <div class="todo-desc">
+                  <span class="todo-break-link" title="点击查看本单位未认领虚拟机" @click.stop="goClaimSpecific('vm', false)">本单位 {{ personal.todo.vm_unclaimed_dept ?? 0 }}</span>
+                  <span class="dot">·</span>
+                  <span class="todo-break-link" title="点击查看未关联部门的虚拟机" @click.stop="goClaimSpecific('vm', true)">未关联部门 {{ personal.todo.vm_unclaimed_unassigned ?? 0 }}</span>
+                </div>
+              </div>
+              <div class="todo-action">去认领 <el-icon><Right /></el-icon></div>
+            </div>
+          </el-col>
+          <el-col :xs="24" :sm="8">
+            <div class="todo-card todo-domain" @click="goClaim('domain')">
+              <div class="todo-icon"><el-icon :size="24"><Link /></el-icon></div>
+              <div class="todo-body">
+                <div class="todo-label">待认领域名</div>
+                <div class="todo-count">{{ personal.todo.domain_unclaimed }}<span class="unit">个</span></div>
+                <div class="todo-desc">
+                  <span class="todo-break-link" title="点击查看本单位未认领域名" @click.stop="goClaimSpecific('domain', false)">本单位 {{ personal.todo.domain_unclaimed_dept ?? 0 }}</span>
+                  <span class="dot">·</span>
+                  <span class="todo-break-link" title="点击查看未关联部门的域名" @click.stop="goClaimSpecific('domain', true)">未关联部门 {{ personal.todo.domain_unclaimed_unassigned ?? 0 }}</span>
+                </div>
+              </div>
+              <div class="todo-action">去认领 <el-icon><Right /></el-icon></div>
+            </div>
+          </el-col>
+          <el-col :xs="24" :sm="8">
+            <div class="todo-card todo-sys" @click="goClaim('system')">
+              <div class="todo-icon"><el-icon :size="24"><DataBoard /></el-icon></div>
+              <div class="todo-body">
+                <div class="todo-label">待认领信息系统</div>
+                <div class="todo-count">{{ personal.todo.is_unclaimed }}<span class="unit">个</span></div>
+                <div class="todo-desc">
+                  <span class="todo-break-link" title="点击查看本单位未认领信息系统" @click.stop="goClaimSpecific('system', false)">本单位 {{ personal.todo.is_unclaimed_dept ?? 0 }}</span>
+                  <span class="dot">·</span>
+                  <span class="todo-break-link" title="点击查看未关联部门的信息系统" @click.stop="goClaimSpecific('system', true)">未关联部门 {{ personal.todo.is_unclaimed_unassigned ?? 0 }}</span>
+                </div>
+              </div>
+              <div class="todo-action">去认领 <el-icon><Right /></el-icon></div>
+            </div>
+          </el-col>
+        </el-row>
+
+        <!-- ═══════════ 二、快捷办理 ═══════════ -->
+        <h3 class="section-title">快捷办理</h3>
+        <el-row :gutter="16" class="card-row">
+          <el-col :xs="24" :sm="8">
+            <div class="quick-card" @click="openExternal(personal.links.apply_vm_url)">
+              <div class="quick-icon quick-blue"><el-icon :size="22"><Plus /></el-icon></div>
+              <div class="quick-text">
+                <div class="quick-title">申请虚拟机</div>
+                <div class="quick-desc">前往办事大厅提交虚拟机申请流程</div>
+              </div>
+              <el-icon class="quick-arrow"><Right /></el-icon>
+            </div>
+          </el-col>
+          <el-col :xs="24" :sm="8">
+            <div class="quick-card" @click="openExternal(personal.links.apply_domain_url)">
+              <div class="quick-icon quick-green"><el-icon :size="22"><Promotion /></el-icon></div>
+              <div class="quick-text">
+                <div class="quick-title">申请域名</div>
+                <div class="quick-desc">前往办事大厅提交域名申请流程</div>
+              </div>
+              <el-icon class="quick-arrow"><Right /></el-icon>
+            </div>
+          </el-col>
+          <el-col :xs="24" :sm="8">
+            <div class="quick-card" @click="router.push('/sys/info-systems')">
+              <div class="quick-icon quick-orange"><el-icon :size="22"><DocumentIcon /></el-icon></div>
+              <div class="quick-text">
+                <div class="quick-title">登记信息系统</div>
+                <div class="quick-desc">前往信息系统维护页面登记新系统</div>
+              </div>
+              <el-icon class="quick-arrow"><Right /></el-icon>
+            </div>
+          </el-col>
+        </el-row>
+
+        <!-- ═══════════ 三、我的虚拟机 ═══════════ -->
+        <div class="section-head">
+          <h3 class="section-title">我的虚拟机 <span class="section-sub">已认领虚拟机的备份、椒图与告警情况</span></h3>
+          <el-button link type="primary" @click="router.push('/task-overview/vms')">查看全部 <el-icon><Right /></el-icon></el-button>
+        </div>
+        <el-row :gutter="12" class="stat-grid">
+          <el-col :xs="12" :sm="8" :md="4">
+            <div class="mini-stat" @click="router.push('/task-overview/vms')">
+              <div class="mini-value">{{ personal.my_vms.summary.total }}</div>
+              <div class="mini-label">已认领虚拟机</div>
+            </div>
+          </el-col>
+          <el-col :xs="12" :sm="8" :md="4">
+            <div class="mini-stat green" @click="goVMList('backup')">
+              <div class="mini-value">{{ personal.my_vms.summary.backed_up }}</div>
+              <div class="mini-label">已备份</div>
+            </div>
+          </el-col>
+          <el-col :xs="12" :sm="8" :md="4">
+            <div class="mini-stat orange" @click="goVMList('no_backup')">
+              <div class="mini-value">{{ personal.my_vms.summary.not_backed_up }}</div>
+              <div class="mini-label">未备份</div>
+            </div>
+          </el-col>
+          <el-col :xs="12" :sm="8" :md="4">
+            <div class="mini-stat purple" @click="goVMList('qax')">
+              <div class="mini-value">{{ personal.my_vms.summary.qax_installed }}</div>
+              <div class="mini-label">已装椒图</div>
+            </div>
+          </el-col>
+          <el-col :xs="12" :sm="8" :md="4">
+            <div class="mini-stat orange" @click="goVMList('no_qax')">
+              <div class="mini-value">{{ personal.my_vms.summary.qax_missing }}</div>
+              <div class="mini-label">未装椒图</div>
+            </div>
+          </el-col>
+          <el-col :xs="12" :sm="8" :md="4">
+            <div class="mini-stat red" @click="goVMList('alerts')">
+              <div class="mini-value">{{ personal.my_vms.summary.alerts_total }}</div>
+              <div class="mini-label">椒图告警<span v-if="personal.my_vms.summary.alerts_unhandled">（未处置 {{ personal.my_vms.summary.alerts_unhandled }}）</span></div>
+            </div>
+          </el-col>
+        </el-row>
+
+        <div class="table-card">
+          <el-table :data="personal.my_vms.items" stripe size="small" style="width:100%">
+            <template #empty>
+              <el-empty description="暂未认领虚拟机" :image-size="60" />
             </template>
-          </el-table-column>
-          <el-table-column label="域名" width="80" align="center">
-            <template #default="{row}">
-              <el-link type="primary" :underline="false" @click="goDept(row.dept_id, row.dept_name, 'domains')">{{ row.domain }}</el-link>
-            </template>
-          </el-table-column>
-          <el-table-column label="信息系统" width="90" align="center">
-            <template #default="{row}">
-              <el-link type="primary" :underline="false" @click="goDept(row.dept_id, row.dept_name, 'is')">{{ row.is_count }}</el-link>
-            </template>
-          </el-table-column>
-          <el-table-column label="已备份" width="70" align="center">
-            <template #default="{row}">
-              <el-link type="primary" :underline="false" @click="goDept(row.dept_id, row.dept_name, 'backup')" v-if="row.backup">{{ row.backup }}</el-link>
-              <span v-else>0</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="已装椒图" width="80" align="center">
-            <template #default="{row}">
-              <el-link type="primary" :underline="false" @click="goDept(row.dept_id, row.dept_name, 'qax')" v-if="row.qax">{{ row.qax }}</el-link>
-              <span v-else>0</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="管理员" width="70" align="center">
-            <template #default="{row}">
-              <el-popover v-if="row.admin_count" placement="right" :width="300" trigger="click">
-                <template #reference>
-                  <el-link type="primary" :underline="false">{{ row.admin_count }}</el-link>
+            <el-table-column label="虚拟机名称" min-width="150" show-overflow-tooltip>
+              <template #default="{ row }">
+                <el-link type="primary" :underline="false" @click="goVMDetail(row.vm_name)">{{ row.vm_name }}</el-link>
+              </template>
+            </el-table-column>
+            <el-table-column prop="primary_ip" label="IP 地址" width="130" />
+            <el-table-column label="电源" width="70">
+              <template #default="{ row }">
+                <el-tag :type="row.power_state === 'poweredOn' ? 'success' : 'info'" size="small">
+                  {{ row.power_state === 'poweredOn' ? '开机' : '关机' }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="os_name" label="操作系统" min-width="150" show-overflow-tooltip />
+            <el-table-column label="备份状态" width="150">
+              <template #default="{ row }">
+                <template v-if="row.backup.has_backup">
+                  <el-tag :type="row.backup.stale ? 'warning' : 'success'" size="small">{{ row.backup.stale ? '备份过期' : '已备份' }}</el-tag>
+                  <span v-if="row.backup.last_backup_time" class="sub-text">{{ formatDate(row.backup.last_backup_time) }}</span>
                 </template>
-                <el-table :data="row.admins" size="small" max-height="300">
-                  <el-table-column prop="name" label="姓名" width="70" />
-                  <el-table-column prop="gh" label="工号" width="80" />
-                  <el-table-column prop="dept" label="单位" min-width="100" show-overflow-tooltip />
-                  <el-table-column prop="mobile" label="电话" width="100" />
-                </el-table>
-              </el-popover>
-              <span v-else>0</span>
+                <el-tag v-else type="danger" size="small">未备份</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="椒图状态" width="130">
+              <template #default="{ row }">
+                <template v-if="row.qax.installed && row.qax.server">
+                  <el-tag :type="qaxOnlineType(row.qax.server)" size="small">{{ qaxOnlineLabel(row.qax.server) }}</el-tag>
+                  <span class="sub-text">{{ row.qax.server.machine_name }}</span>
+                </template>
+                <el-tag v-else type="info" size="small">未安装</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="椒图告警" width="120">
+              <template #default="{ row }">
+                <el-link v-if="row.alerts.total > 0" type="danger" :underline="false" @click="goVMDetail(row.vm_name)">
+                  {{ row.alerts.total }} 条
+                </el-link>
+                <span v-else class="sub-text">0</span>
+                <span v-if="row.alerts.unhandled > 0" class="sub-text">未处置 {{ row.alerts.unhandled }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="90" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="primary" size="small" @click="goVMDetail(row.vm_name)">安全详情</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+        </div>
+
+        <!-- ═══════════ 四、我的信息系统 ═══════════ -->
+        <div class="section-head">
+          <h3 class="section-title">我的信息系统 <span class="section-sub">信息系统与虚拟机关联情况</span></h3>
+          <el-button link type="primary" @click="router.push('/sys/info-systems')">信息系统维护 <el-icon><Right /></el-icon></el-button>
+        </div>
+        <el-row :gutter="12" class="stat-grid">
+          <el-col :xs="24" :sm="8">
+            <div class="mini-stat">
+              <div class="mini-value">{{ personal.my_systems.summary.total }}</div>
+              <div class="mini-label">我管理的信息系统</div>
+            </div>
+          </el-col>
+          <el-col :xs="24" :sm="8">
+            <div class="mini-stat green">
+              <div class="mini-value">{{ personal.my_systems.summary.linked }}</div>
+              <div class="mini-label">已关联虚拟机</div>
+            </div>
+          </el-col>
+          <el-col :xs="24" :sm="8">
+            <div class="mini-stat orange">
+              <div class="mini-value">{{ personal.my_systems.summary.unlinked }}</div>
+              <div class="mini-label">未关联虚拟机</div>
+            </div>
+          </el-col>
+        </el-row>
+        <div class="table-card">
+          <el-table :data="personal.my_systems.items" stripe size="small" style="width:100%" max-height="380">
+            <template #empty>
+              <el-empty description="暂无认领的信息系统" :image-size="60" />
             </template>
-          </el-table-column>
-        </el-table>
-        <div v-if="data.dept_details" style="text-align:right;margin-top:8px;color:#909399;font-size:13px">
-          共 {{ data.dept_details.length }} 个部门
+            <el-table-column prop="system_name" label="信息系统名称" min-width="170" show-overflow-tooltip />
+            <el-table-column label="域名" min-width="180" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.domains?.length ? row.domains.join(', ') : (row.domain || '-') }}</template>
+            </el-table-column>
+            <el-table-column prop="ip_address" label="IP 地址" width="150" show-overflow-tooltip />
+            <el-table-column prop="dept_name" label="归属单位" min-width="130" show-overflow-tooltip />
+            <el-table-column label="关联虚拟机" width="120" align="center">
+              <template #default="{ row }">
+                <el-link v-if="row.vm_count > 0" type="primary" :underline="false" @click="openLinkDialog(row.system_name, row.vms, [])">
+                  {{ row.vm_count }} 台
+                </el-link>
+                <span v-else class="sub-text">0 台</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="关联状态" width="100">
+              <template #default="{ row }">
+                <el-tag :type="row.linked ? 'success' : 'warning'" size="small">{{ row.linked ? '已关联' : '未关联' }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="90" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="primary" size="small" @click="openLinkDialog(row.system_name, row.vms, [])">查看关联</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+        </div>
+
+        <!-- ═══════════ 五、我的域名 ═══════════ -->
+        <div class="section-head">
+          <h3 class="section-title">我的域名 <span class="section-sub">域名 IP 及 F5 链路与虚拟机关联情况</span></h3>
+        </div>
+        <el-row :gutter="12" class="stat-grid">
+          <el-col :xs="24" :sm="8">
+            <div class="mini-stat">
+              <div class="mini-value">{{ personal.my_domains.summary.total }}</div>
+              <div class="mini-label">我认领的域名</div>
+            </div>
+          </el-col>
+          <el-col :xs="24" :sm="8">
+            <div class="mini-stat green">
+              <div class="mini-value">{{ personal.my_domains.summary.linked }}</div>
+              <div class="mini-label">已关联虚拟机</div>
+            </div>
+          </el-col>
+          <el-col :xs="24" :sm="8">
+            <div class="mini-stat orange">
+              <div class="mini-value">{{ personal.my_domains.summary.unlinked }}</div>
+              <div class="mini-label">未关联虚拟机</div>
+            </div>
+          </el-col>
+        </el-row>
+        <div class="table-card">
+          <el-table :data="personal.my_domains.items" stripe size="small" style="width:100%" max-height="380">
+            <template #empty>
+              <el-empty description="暂无认领的域名" :image-size="60" />
+            </template>
+            <el-table-column prop="domain_name" label="域名" min-width="200" show-overflow-tooltip />
+            <el-table-column label="解析 IP" min-width="150" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.resolved_ips?.length ? row.resolved_ips.join(', ') : (row.ip_address || '-') }}</template>
+            </el-table-column>
+            <el-table-column label="F5 链路" min-width="180" show-overflow-tooltip>
+              <template #default="{ row }">
+                <template v-if="row.f5_chain?.length">
+                  <span v-for="(c, i) in row.f5_chain.slice(0, 2)" :key="i">
+                    {{ c.vs_name || c.vs_ip }}<span v-if="c.pool_name"> → {{ c.pool_name }}</span><span v-if="i < Math.min(row.f5_chain.length, 2) - 1">；</span>
+                  </span>
+                  <span v-if="row.f5_chain.length > 2" class="sub-text"> 等 {{ row.f5_chain.length }} 条</span>
+                </template>
+                <span v-else class="sub-text">无</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="关联虚拟机" width="120" align="center">
+              <template #default="{ row }">
+                <el-link v-if="row.vm_count > 0" type="primary" :underline="false" @click="openLinkDialog(row.domain_name, row.vms, row.f5_chain)">
+                  {{ row.vm_count }} 台
+                </el-link>
+                <span v-else class="sub-text">0 台</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="关联状态" width="100">
+              <template #default="{ row }">
+                <el-tag :type="row.linked ? 'success' : 'warning'" size="small">{{ row.linked ? '已关联' : '未关联' }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="90" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="primary" size="small" @click="openLinkDialog(row.domain_name, row.vms, row.f5_chain)">查看关联</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
         </div>
       </template>
 
-      <!-- ═══════════ 部门管理员：人员清单 ═══════════ -->
-      <template v-if="authStore.isDeptAdmin && !authStore.isAdmin && data && data.members">
-        <h3 class="section-title">本部门人员清单</h3>
-        <el-table :data="data.members" stripe size="small">
-          <el-table-column prop="name" label="姓名" width="80" />
-          <el-table-column prop="gh" label="工号" width="90" />
-          <el-table-column label="虚拟机" width="150" align="center">
-            <template #default="{row}">
-              <template v-if="row.vm">
-                <el-link type="primary" :underline="false" @click="goMemberAssets(row, 'vm')">{{ row.vm }}</el-link>
-                <span style="font-size:11px;color:#909399;white-space:nowrap">（<span style="color:#10b981">{{ row.vm_on || 0 }}开</span>/<span style="color:#ef4444">{{ row.vm_off || 0 }}关</span>）</span>
+      <!-- ═══════════ 管理视图（管理员/部门管理员） ═══════════ -->
+      <el-collapse v-if="(authStore.isAdmin || authStore.isDeptAdmin) && legacy" v-model="adminPanels" class="admin-collapse">
+        <el-collapse-item name="dept" v-if="authStore.isAdmin">
+          <template #title><span class="collapse-title">部门汇总信息</span></template>
+          <el-table :data="legacy.dept_details" stripe max-height="460" size="small" :default-sort="{prop:'vm',order:'descending'}">
+            <el-table-column prop="dept_name" label="部门" min-width="160" show-overflow-tooltip sortable />
+            <el-table-column label="虚拟机" width="140" align="center" prop="vm" sortable>
+              <template #default="{row}">
+                <el-link type="primary" :underline="false" @click="goDept(row.dept_id, row.dept_name, 'vm')">{{ row.vm }}</el-link>
+                <span style="font-size:11px;color:#909399;white-space:nowrap">（<el-link type="success" :underline="false" @click="goDept(row.dept_id, row.dept_name, 'vm_on')" style="font-size:11px">{{ row.vm_on || 0 }}开</el-link>/<el-link type="danger" :underline="false" @click="goDept(row.dept_id, row.dept_name, 'vm_off')" style="font-size:11px">{{ row.vm_off || 0 }}关</el-link>）</span>
               </template>
-              <span v-else>0</span>
-            </template>
+            </el-table-column>
+            <el-table-column label="域名" width="80" align="center">
+              <template #default="{row}"><el-link type="primary" :underline="false" @click="goDept(row.dept_id, row.dept_name, 'domains')">{{ row.domain }}</el-link></template>
+            </el-table-column>
+            <el-table-column label="信息系统" width="90" align="center">
+              <template #default="{row}"><el-link type="primary" :underline="false" @click="goDept(row.dept_id, row.dept_name, 'is')">{{ row.is_count }}</el-link></template>
+            </el-table-column>
+            <el-table-column label="已备份" width="70" align="center">
+              <template #default="{row}">
+                <el-link type="primary" :underline="false" @click="goDept(row.dept_id, row.dept_name, 'backup')" v-if="row.backup">{{ row.backup }}</el-link>
+                <span v-else>0</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="已装椒图" width="80" align="center">
+              <template #default="{row}">
+                <el-link type="primary" :underline="false" @click="goDept(row.dept_id, row.dept_name, 'qax')" v-if="row.qax">{{ row.qax }}</el-link>
+                <span v-else>0</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="管理员" width="70" align="center">
+              <template #default="{row}">
+                <el-popover v-if="row.admin_count" placement="right" :width="300" trigger="click">
+                  <template #reference><el-link type="primary" :underline="false">{{ row.admin_count }}</el-link></template>
+                  <el-table :data="row.admins" size="small" max-height="300">
+                    <el-table-column prop="name" label="姓名" width="70" />
+                    <el-table-column prop="gh" label="工号" width="80" />
+                    <el-table-column prop="dept" label="单位" min-width="100" show-overflow-tooltip />
+                    <el-table-column prop="mobile" label="电话" width="100" />
+                  </el-table>
+                </el-popover>
+                <span v-else>0</span>
+              </template>
+            </el-table-column>
+          </el-table>
+        </el-collapse-item>
+        <el-collapse-item name="members" v-if="authStore.isDeptAdmin && !authStore.isAdmin && legacy.members">
+          <template #title><span class="collapse-title">本部门人员清单</span></template>
+          <el-table :data="legacy.members" stripe size="small">
+            <el-table-column prop="name" label="姓名" width="80" />
+            <el-table-column prop="gh" label="工号" width="90" />
+            <el-table-column label="虚拟机" width="150" align="center">
+              <template #default="{row}">
+                <template v-if="row.vm">
+                  <el-link type="primary" :underline="false" @click="goMemberAssets(row, 'vm')">{{ row.vm }}</el-link>
+                  <span style="font-size:11px;color:#909399;white-space:nowrap">（<span style="color:#10b981">{{ row.vm_on || 0 }}开</span>/<span style="color:#ef4444">{{ row.vm_off || 0 }}关</span>）</span>
+                </template>
+                <span v-else>0</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="域名" width="80" align="center">
+              <template #default="{row}">
+                <el-link type="primary" :underline="false" @click="goMemberAssets(row, 'domains')" v-if="row.domain">{{ row.domain }}</el-link>
+                <span v-else>0</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="信息系统" width="90" align="center">
+              <template #default="{row}">
+                <el-link type="primary" :underline="false" @click="goMemberAssets(row, 'is')" v-if="row.is_count">{{ row.is_count }}</el-link>
+                <span v-else>0</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="已备份" width="70" align="center">
+              <template #default="{row}">
+                <el-link type="primary" :underline="false" @click="goMemberAssets(row, 'backup')" v-if="row.backup">{{ row.backup }}</el-link>
+                <span v-else>0</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="已装椒图" width="80" align="center">
+              <template #default="{row}">
+                <el-link type="primary" :underline="false" @click="goMemberAssets(row, 'qax')" v-if="row.qax">{{ row.qax }}</el-link>
+                <span v-else>0</span>
+              </template>
+            </el-table-column>
+          </el-table>
+        </el-collapse-item>
+      </el-collapse>
+    </div>
+
+    <!-- 关联虚拟机弹窗 -->
+    <el-dialog v-model="linkDialog.visible" :title="linkDialog.title" width="680px" destroy-on-close>
+      <template v-if="linkDialog.chain?.length">
+        <div class="dialog-sub-title">F5 链路</div>
+        <el-table :data="linkDialog.chain" size="small" border style="margin-bottom:14px">
+          <el-table-column prop="vs_name" label="VS 名称" min-width="140" show-overflow-tooltip />
+          <el-table-column label="VS 地址" width="160">
+            <template #default="{ row }">{{ row.vs_ip }}{{ row.vs_port ? ':' + row.vs_port : '' }}</template>
           </el-table-column>
-          <el-table-column label="域名" width="80" align="center">
-            <template #default="{row}">
-              <el-link type="primary" :underline="false" @click="goMemberAssets(row, 'domains')" v-if="row.domain">{{ row.domain }}</el-link>
-              <span v-else>0</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="信息系统" width="90" align="center">
-            <template #default="{row}">
-              <el-link type="primary" :underline="false" @click="goMemberAssets(row, 'is')" v-if="row.is_count">{{ row.is_count }}</el-link>
-              <span v-else>0</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="供应链" width="80" align="center">
-            <template #default="{row}">
-              <el-link type="primary" :underline="false" @click="goMemberAssets(row, 'sc')" v-if="row.sc">{{ row.sc }}</el-link>
-              <span v-else>0</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="已备份" width="70" align="center">
-            <template #default="{row}">
-              <el-link type="primary" :underline="false" @click="goMemberAssets(row, 'backup')" v-if="row.backup">{{ row.backup }}</el-link>
-              <span v-else>0</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="已装椒图" width="80" align="center">
-            <template #default="{row}">
-              <el-link type="primary" :underline="false" @click="goMemberAssets(row, 'qax')" v-if="row.qax">{{ row.qax }}</el-link>
-              <span v-else>0</span>
-            </template>
-          </el-table-column>
+          <el-table-column prop="pool_name" label="Pool" min-width="140" show-overflow-tooltip />
+          <el-table-column prop="rule_name" label="Rule" min-width="120" show-overflow-tooltip />
         </el-table>
       </template>
-
-      <!-- ═══════════ 通用：VM/域名/IS 统计 ═══════════ -->
-      <template v-if="data">
-        <h3 class="section-title" style="margin-top:24px">虚拟机</h3>
-        <el-row :gutter="16" class="stat-row">
-          <el-col :span="4">
-            <div class="stat-card" @click="go('/sys/assets')">
-              <div class="stat-value">{{ data.vm.total }}</div>
-              <div class="stat-label">总数</div>
-            </div>
-          </el-col>
-          <el-col :span="4">
-            <div class="stat-card highlight-green" @click="go('/sys/assets', { power_state: 'poweredOn' })">
-              <div class="stat-value">{{ data.vm.power_on }}</div>
-              <div class="stat-label">开机</div>
-            </div>
-          </el-col>
-          <el-col :span="4">
-            <div class="stat-card highlight-red" @click="go('/sys/assets', { power_state: 'poweredOff' })">
-              <div class="stat-value">{{ data.vm.power_off }}</div>
-              <div class="stat-label">关机</div>
-            </div>
-          </el-col>
-          <el-col :span="4">
-            <div class="stat-card highlight-blue" @click="go('/sys/assets', { has_backup: 'yes' })">
-              <div class="stat-value">{{ data.vm.backed_up }}</div>
-              <div class="stat-label">已备份</div>
-            </div>
-          </el-col>
-          <el-col :span="4">
-            <div class="stat-card highlight-purple" @click="go('/sys/assets', { has_qax: 'yes' })">
-              <div class="stat-value">{{ data.vm.qax_installed }}</div>
-              <div class="stat-label">已装椒图</div>
-            </div>
-          </el-col>
-        </el-row>
-        <el-row :gutter="16" class="stat-row" style="margin-top:12px">
-          <el-col :span="6">
-            <div class="stat-card small" @click="go('/sys/assets', { claimed: 'yes', power_state: 'poweredOn' })">
-              <div class="stat-value">{{ data.vm.claimed.on }}</div>
-              <div class="stat-label">已认领-开机</div>
-            </div>
-          </el-col>
-          <el-col :span="6">
-            <div class="stat-card small" @click="go('/sys/assets', { claimed: 'yes', power_state: 'poweredOff' })">
-              <div class="stat-value">{{ data.vm.claimed.off }}</div>
-              <div class="stat-label">已认领-关机</div>
-            </div>
-          </el-col>
-          <el-col :span="6">
-            <div class="stat-card small" @click="go('/sys/assets', { claimed: 'no', power_state: 'poweredOn' })">
-              <div class="stat-value">{{ data.vm.unclaimed.on }}</div>
-              <div class="stat-label">待认领-开机</div>
-            </div>
-          </el-col>
-          <el-col :span="6">
-            <div class="stat-card small" @click="go('/sys/assets', { claimed: 'no', power_state: 'poweredOff' })">
-              <div class="stat-value">{{ data.vm.unclaimed.off }}</div>
-              <div class="stat-label">待认领-关机</div>
-            </div>
-          </el-col>
-        </el-row>
-
-        <h3 class="section-title" style="margin-top:24px">域名</h3>
-        <el-row :gutter="16" class="stat-row">
-          <el-col :span="8">
-            <div class="stat-card" @click="go('/sys/assets', { tab: 'domains' })">
-              <div class="stat-value">{{ data.domain.total }}</div>
-              <div class="stat-label">域名总数</div>
-            </div>
-          </el-col>
-          <el-col :span="8">
-            <div class="stat-card highlight-green" @click="go('/sys/assets', { tab: 'domains', claimed: 'yes' })">
-              <div class="stat-value">{{ data.domain.claimed }}</div>
-              <div class="stat-label">已认领</div>
-            </div>
-          </el-col>
-          <el-col :span="8">
-            <div class="stat-card highlight-orange" @click="go('/sys/assets', { tab: 'domains', claimed: 'no' })">
-              <div class="stat-value">{{ data.domain.unclaimed }}</div>
-              <div class="stat-label">待认领</div>
-            </div>
-          </el-col>
-        </el-row>
-
-        <h3 class="section-title" style="margin-top:24px">信息系统</h3>
-        <el-row :gutter="16" class="stat-row">
-          <el-col :span="8">
-            <div class="stat-card" @click="go('/sys/info-systems')">
-              <div class="stat-value">{{ data.is.total }}</div>
-              <div class="stat-label">信息系统总数</div>
-            </div>
-          </el-col>
-          <el-col :span="8">
-            <div class="stat-card highlight-green" @click="go('/sys/info-systems', { claimed: 'yes' })">
-              <div class="stat-value">{{ data.is.claimed }}</div>
-              <div class="stat-label">已认领</div>
-            </div>
-          </el-col>
-          <el-col :span="8">
-            <div class="stat-card highlight-orange" @click="go('/sys/info-systems', { claimed: 'no' })">
-              <div class="stat-value">{{ data.is.unclaimed }}</div>
-              <div class="stat-label">待认领</div>
-            </div>
-          </el-col>
-        </el-row>
-
-        <!-- ═══════════ IS 数据完整性 ═══════════ -->
-        <h3 class="section-title" style="margin-top:24px">信息系统数据完整性</h3>
-        <el-row :gutter="16" class="stat-row">
-          <el-col :span="6" v-for="item in isCompItems" :key="item.key">
-            <div class="comp-card" @click="go('/sys/info-systems')">
-              <div class="comp-label">{{ item.label }}</div>
-              <el-progress :percentage="item.value" :color="item.color" :stroke-width="14" />
-            </div>
-          </el-col>
-        </el-row>
-
-        <!-- ═══════════ SC 数据完整性 ═══════════ -->
-        <h3 class="section-title" style="margin-top:24px">供应链数据完整性</h3>
-        <el-row :gutter="16" class="stat-row">
-          <el-col :span="6" v-for="(item, key) in data.sc_completeness" :key="key">
-            <div class="comp-card" @click="go('/sys/supply-chain')">
-              <div class="comp-label">{{ item.label }}</div>
-              <el-progress :percentage="item.pct" :color="pctColor(item.pct)" :stroke-width="12" />
-            </div>
-          </el-col>
-        </el-row>
-      </template>
-    </div>
+      <div class="dialog-sub-title">关联虚拟机（{{ linkDialog.vms.length }} 台）</div>
+      <el-table :data="linkDialog.vms" size="small" stripe max-height="360">
+        <template #empty><el-empty description="未关联到虚拟机" :image-size="50" /></template>
+        <el-table-column prop="vm_name" label="虚拟机名称" min-width="160" show-overflow-tooltip />
+        <el-table-column prop="ip_address" label="IP 地址" min-width="140" show-overflow-tooltip />
+        <el-table-column label="电源" width="80">
+          <template #default="{ row }">
+            <el-tag :type="row.power_state === 'poweredOn' ? 'success' : 'info'" size="small">
+              {{ row.power_state === 'poweredOn' ? '开机' : '关机' }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="匹配方式" width="100">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.via === 'f5' ? 'warning' : row.via === 'manual' ? 'success' : ''">
+              {{ viaLabel(row.via) }}
+            </el-tag>
+          </template>
+        </el-table-column>
+      </el-table>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, reactive, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '@/store/auth'
-import { getTaskOverview } from '@/api/task-overview'
-import { Refresh } from '@element-plus/icons-vue'
+import { getTaskOverview, getPersonalOverview } from '@/api/task-overview'
+import { Refresh, Right, Monitor, Link, DataBoard, Plus, Promotion, Document as DocumentIcon } from '@element-plus/icons-vue'
 
 const router = useRouter()
 const authStore = useAuthStore()
 const loading = ref(false)
-const data = ref(null)
+const personal = ref(null)
+const legacy = ref(null)
+const adminPanels = ref([])
 
-const isCompItems = computed(() => {
-  if (!data.value?.is_completeness) return []
-  const map = { system_name: '系统名称', system_type: '系统类型', sub_type: '子类型', domain: '域名', manager: '负责人', dept: '部门', djdj: '等保', vendor: '厂商' }
-  return Object.entries(data.value.is_completeness).map(([k, v]) => ({
-    key: k, label: map[k] || k, value: v,
-    color: v >= 80 ? '#10b981' : v >= 50 ? '#f59e0b' : '#ef4444',
-  }))
-})
+const linkDialog = reactive({ visible: false, title: '', vms: [], chain: [] })
 
-function pctColor(v) {
-  return v >= 80 ? '#10b981' : v >= 50 ? '#f59e0b' : '#ef4444'
+function formatDate(val) {
+  if (!val) return ''
+  const d = new Date(val)
+  if (Number.isNaN(d.getTime())) return ''
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 }
 
-function go(path, query) {
-  router.push({ path, ...(query ? { query } : {}) })
+function qaxOnlineLabel(srv) {
+  if (srv.online_status === 1 && srv.run_status === 1) return '在线'
+  if (srv.online_status === 1) return 'Agent停'
+  return '离线'
+}
+function qaxOnlineType(srv) {
+  if (srv.online_status === 1 && srv.run_status === 1) return 'success'
+  if (srv.online_status === 1) return 'warning'
+  return 'danger'
 }
 
+function viaLabel(via) {
+  if (via === 'f5') return 'F5 链路'
+  if (via === 'manual') return '手动关联'
+  if (via === 'direct') return 'IP 直连'
+  return '域名关联'
+}
+
+function goClaimSpecific(kind, unassigned) {
+  const todo = personal.value?.todo || {}
+  const deptCount = kind === 'vm' ? todo.vm_unclaimed_dept : kind === 'domain' ? todo.domain_unclaimed_dept : todo.is_unclaimed_dept
+  const tab = kind === 'vm' ? 'vms' : kind === 'domain' ? 'domains' : 'systems'
+  const query = { tab, claimed: 'no' }
+  if (unassigned) {
+    query.dept_id = -1
+  } else if (todo.dept_id) {
+    query.dept_id = todo.dept_id
+  } else if (deptCount === 0 && todo.dept_id == null) {
+    query.dept_id = -1
+  }
+  router.push({ path: '/sys/assets', query })
+}
+
+function goClaim(kind) {
+  const todo = personal.value?.todo || {}
+  const deptCount = kind === 'vm' ? todo.vm_unclaimed_dept : kind === 'domain' ? todo.domain_unclaimed_dept : todo.is_unclaimed_dept
+  // 卡片默认跳转：本单位有未认领则看本单位，否则看未关联部门
+  goClaimSpecific(kind, !(deptCount > 0))
+}
+
+function openExternal(url) {
+  if (!url) return
+  window.open(url, '_blank', 'noopener')
+}
+
+function goVMList(filter) {
+  router.push({ path: '/task-overview/vms', query: filter ? { filter } : {} })
+}
+
+function goVMDetail(name) {
+  router.push({ path: '/task-overview/vm', query: { name } })
+}
+
+function openLinkDialog(title, vms, chain) {
+  linkDialog.title = title + ' - 关联虚拟机'
+  linkDialog.vms = vms || []
+  linkDialog.chain = chain || []
+  linkDialog.visible = true
+}
+
+// ── 管理视图跳转（沿用旧版逻辑） ──
 function goMemberAssets(row, type) {
   const q = { search: row.name }
-  if (type === 'vm') go('/sys/assets', q)
-  else if (type === 'domains') go('/sys/assets', { ...q, tab: 'domains' })
-  else if (type === 'is') go('/sys/assets', { ...q, tab: 'systems' })
-  else if (type === 'sc') go('/sys/supply-chain', q)
-  else if (type === 'backup') go('/sys/assets', { search: row.name, has_backup: 'yes' })
-  else if (type === 'qax') go('/sys/assets', { search: row.name, has_qax: 'yes' })
+  if (type === 'vm') router.push({ path: '/sys/assets', query: q })
+  else if (type === 'domains') router.push({ path: '/sys/assets', query: { ...q, tab: 'domains' } })
+  else if (type === 'is') router.push({ path: '/sys/assets', query: { ...q, tab: 'systems' } })
+  else if (type === 'backup') router.push({ path: '/sys/assets', query: { search: row.name, has_backup: 'yes' } })
+  else if (type === 'qax') router.push({ path: '/sys/assets', query: { search: row.name, has_qax: 'yes' } })
 }
-
 function goDept(deptId, deptName, type) {
-  // 管理员不传 dept_id（默认显示全部），非管理员传 dept_id 锁定部门
   const base = authStore.isAdmin ? {} : { dept_id: deptId }
-  if (type === 'vm') go('/sys/assets', base)
-  else if (type === 'vm_on') go('/sys/assets', { ...base, power_state: 'poweredOn' })
-  else if (type === 'vm_off') go('/sys/assets', { ...base, power_state: 'poweredOff' })
-  else if (type === 'domains') go('/sys/assets', { ...base, tab: 'domains' })
-  else if (type === 'is') go('/sys/assets', { ...base, tab: 'systems' })
-  else if (type === 'backup') go('/sys/assets', { ...base, has_backup: 'yes' })
-  else if (type === 'qax') go('/sys/assets', { ...base, has_qax: 'yes' })
+  if (type === 'vm') router.push({ path: '/sys/assets', query: base })
+  else if (type === 'vm_on') router.push({ path: '/sys/assets', query: { ...base, power_state: 'poweredOn' } })
+  else if (type === 'vm_off') router.push({ path: '/sys/assets', query: { ...base, power_state: 'poweredOff' } })
+  else if (type === 'domains') router.push({ path: '/sys/assets', query: { ...base, tab: 'domains' } })
+  else if (type === 'is') router.push({ path: '/sys/assets', query: { ...base, tab: 'systems' } })
+  else if (type === 'backup') router.push({ path: '/sys/assets', query: { ...base, has_backup: 'yes' } })
+  else if (type === 'qax') router.push({ path: '/sys/assets', query: { ...base, has_qax: 'yes' } })
 }
 
 async function refresh() {
   loading.value = true
   try {
-    data.value = await getTaskOverview()
-  } catch { /* */ }
+    personal.value = await getPersonalOverview()
+  } catch { /* 错误由拦截器提示 */ }
   finally { loading.value = false }
+  if (authStore.isAdmin || authStore.isDeptAdmin) {
+    try { legacy.value = await getTaskOverview() } catch { /* */ }
+  }
 }
 
 onMounted(refresh)
@@ -305,31 +565,62 @@ onMounted(refresh)
 
 <style scoped>
 .task-overview { max-width: 1400px; }
-.page-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; }
-.page-header h2 { margin: 0; font-size: 20px; font-weight: 600; }
-.section-title { font-size: 15px; font-weight: 600; color: var(--color-text); margin: 16px 0 12px; padding-left: 8px; border-left: 3px solid var(--color-primary); }
+.page-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+.header-left { display: flex; align-items: center; gap: 12px; }
+.header-left h2 { margin: 0; font-size: 22px; font-weight: 700; color: var(--color-text); }
+.header-right { display: flex; align-items: center; gap: 12px; }
+.greeting { font-size: 13px; color: var(--color-text-secondary); }
+.scope-pill { font-size: 12px; padding: 2px 10px; border-radius: 10px; background: rgba(64,158,255,.1); color: var(--color-primary); }
 
-.stat-row { margin-bottom: 0; }
-.stat-card {
-  background: var(--color-bg-card); border-radius: 10px; padding: 20px 16px; text-align: center;
-  border: 1px solid var(--color-border); cursor: pointer; transition: all .2s;
-}
-.stat-card:hover { border-color: var(--color-primary); box-shadow: 0 2px 12px rgba(99,102,241,.15); transform: translateY(-1px); }
-.stat-card.small { padding: 14px 12px; }
-.stat-card .stat-value { font-size: 28px; font-weight: 700; color: var(--color-text); }
-.stat-card.small .stat-value { font-size: 22px; }
-.stat-card .stat-label { font-size: 13px; color: var(--color-text-secondary); margin-top: 4px; }
+.section-title { font-size: 15px; font-weight: 600; color: var(--color-text); margin: 20px 0 12px; padding-left: 10px; border-left: 3px solid var(--color-primary); }
+.section-sub { font-size: 12px; font-weight: 400; color: var(--color-text-secondary); margin-left: 8px; }
+.section-head { display: flex; justify-content: space-between; align-items: center; }
+.section-head .section-title { margin-bottom: 12px; }
 
-.highlight-green .stat-value { color: #10b981; }
-.highlight-red .stat-value { color: #ef4444; }
-.highlight-blue .stat-value { color: #3b82f6; }
-.highlight-purple .stat-value { color: #8b5cf6; }
-.highlight-orange .stat-value { color: #f59e0b; }
+.card-row { margin-bottom: 4px; }
+.todo-card { position: relative; display: flex; align-items: center; gap: 14px; padding: 18px; border-radius: 12px; background: var(--color-bg-card); border: 1px solid var(--color-border); cursor: pointer; transition: all .2s; overflow: hidden; }
+.todo-card:hover { transform: translateY(-2px); box-shadow: 0 6px 18px rgba(0,0,0,.08); }
+.todo-vm:hover { border-color: #409eff; }
+.todo-domain:hover { border-color: #10b981; }
+.todo-sys:hover { border-color: #f59e0b; }
+.todo-icon { width: 48px; height: 48px; border-radius: 12px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.todo-vm .todo-icon { background: rgba(64,158,255,.12); color: #409eff; }
+.todo-domain .todo-icon { background: rgba(16,185,129,.12); color: #10b981; }
+.todo-sys .todo-icon { background: rgba(245,158,11,.14); color: #f59e0b; }
+.todo-body { flex: 1; min-width: 0; }
+.todo-label { font-size: 13px; color: var(--color-text-secondary); }
+.todo-count { font-size: 28px; font-weight: 700; color: var(--color-text); line-height: 1.2; margin: 2px 0; }
+.todo-count .unit { font-size: 12px; font-weight: 400; color: var(--color-text-secondary); margin-left: 3px; }
+.todo-desc { font-size: 12px; color: var(--color-text-secondary); display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.todo-desc .dot { color: #c0c4cc; }
+.todo-break-link { cursor: pointer; transition: color .15s; }
+.todo-break-link:hover { color: var(--color-primary); text-decoration: underline; }
+.todo-action { font-size: 13px; color: var(--color-primary); display: flex; align-items: center; gap: 2px; white-space: nowrap; }
 
-.comp-card {
-  background: var(--color-bg-card); border-radius: 10px; padding: 16px;
-  border: 1px solid var(--color-border); cursor: pointer; transition: all .2s;
-}
-.comp-card:hover { border-color: var(--color-primary); }
-.comp-card .comp-label { font-size: 13px; color: var(--color-text-secondary); margin-bottom: 8px; }
+.quick-card { display: flex; align-items: center; gap: 12px; padding: 14px 16px; border-radius: 10px; background: var(--color-bg-card); border: 1px solid var(--color-border); cursor: pointer; transition: all .2s; margin-bottom: 4px; }
+.quick-card:hover { border-color: var(--color-primary); box-shadow: 0 4px 12px rgba(99,102,241,.12); }
+.quick-icon { width: 40px; height: 40px; border-radius: 10px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.quick-blue { background: rgba(64,158,255,.12); color: #409eff; }
+.quick-green { background: rgba(16,185,129,.12); color: #10b981; }
+.quick-orange { background: rgba(245,158,11,.14); color: #f59e0b; }
+.quick-text { flex: 1; min-width: 0; }
+.quick-title { font-size: 14px; font-weight: 600; color: var(--color-text); }
+.quick-desc { font-size: 12px; color: var(--color-text-secondary); margin-top: 2px; }
+.quick-arrow { color: #c0c4cc; }
+
+.stat-grid { margin-bottom: 12px; }
+.mini-stat { background: var(--color-bg-card); border: 1px solid var(--color-border); border-radius: 10px; padding: 14px 12px; text-align: center; cursor: pointer; transition: all .2s; margin-bottom: 8px; }
+.mini-stat:hover { border-color: var(--color-primary); transform: translateY(-1px); }
+.mini-value { font-size: 24px; font-weight: 700; color: var(--color-text); line-height: 1.2; }
+.mini-label { font-size: 12px; color: var(--color-text-secondary); margin-top: 4px; }
+.mini-stat.green .mini-value { color: #10b981; }
+.mini-stat.orange .mini-value { color: #f59e0b; }
+.mini-stat.purple .mini-value { color: #8b5cf6; }
+.mini-stat.red .mini-value { color: #ef4444; }
+
+.table-card { background: var(--color-bg-card); border: 1px solid var(--color-border); border-radius: 10px; padding: 8px; }
+.sub-text { font-size: 11px; color: #909399; margin-left: 6px; }
+.admin-collapse { margin-top: 28px; }
+.collapse-title { font-weight: 600; }
+.dialog-sub-title { font-size: 13px; font-weight: 600; margin: 0 0 8px; color: var(--color-text); }
 </style>
