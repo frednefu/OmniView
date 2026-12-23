@@ -34,6 +34,7 @@ class QianXinDeviceOut(BaseModel):
     last_scan_time: Optional[datetime] = None
     last_scan_duration: Optional[float] = None
     last_server_count: int = 0
+    last_alert_count: int = 0
     last_scan_error: Optional[str] = None
     created_at: datetime
     updated_at: datetime
@@ -110,6 +111,41 @@ class QianXinProcessOut(BaseModel):
     start_user: str = ""
     cpu_percent: str = ""
     mem_percent: str = ""
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class QianXinAlertOut(BaseModel):
+    id: int
+    device_id: int
+    alert_uuid: str = ""
+    event_uuid: str = ""
+    machine_uuid: str = ""
+    machine_name: str = ""
+    inner_ip: str = ""
+    attack_ip: str = ""
+    type_name: str = ""
+    threat_type: str = ""
+    threat_source: str = ""
+    groups: str = ""
+    level_desc: str = ""
+    status: Optional[int] = None
+    result: Optional[int] = None
+    accuracy: Optional[int] = None
+    score: Optional[int] = None
+    group_name: str = ""
+    text: Optional[str] = None
+    description: Optional[str] = None
+    rule_name: str = ""
+    deal_status: Optional[int] = None
+    deal_time: Optional[int] = None
+    standard_timestamp: Optional[int] = None
+    first_happen_time: Optional[int] = None
+    last_happen_time: Optional[int] = None
+    director: str = ""
+    raw_json: Optional[str] = None
     created_at: datetime
 
     class Config:

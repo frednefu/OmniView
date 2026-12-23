@@ -4,11 +4,11 @@ from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.models.qax import QianXinDevice, QianXinServer, QianXinPort, QianXinProcess, QianXinSoftware
+from app.models.qax import QianXinDevice, QianXinServer, QianXinPort, QianXinProcess, QianXinSoftware, QianXinAlert
 from app.schemas.qax import (
     QianXinDeviceCreate, QianXinDeviceUpdate, QianXinDeviceOut,
     QAXTestRequest, QAXTestResponse,
-    QianXinServerOut, QianXinPortOut, QianXinProcessOut, QianXinSoftwareOut,
+    QianXinServerOut, QianXinPortOut, QianXinProcessOut, QianXinSoftwareOut, QianXinAlertOut,
 )
 from app.schemas.scan import PaginatedResponse
 from app.api.deps import get_current_user, require_admin
@@ -58,8 +58,11 @@ def delete_all(
     count = db.query(QianXinDevice).count()
     if count == 0:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="没有可删除的椒图设备")
-    for dev in db.query(QianXinDevice).all():
-        refresh_qax_job(dev.id, 0)
+    device_ids = [d.id for d in db.query(QianXinDevice).all()]
+    if device_ids:
+        db.query(QianXinAlert).filter(QianXinAlert.device_id.in_(device_ids)).delete(synchronize_session=False)
+    for dev_id in device_ids:
+        refresh_qax_job(dev_id, 0)
     db.query(QianXinDevice).delete()
     db.commit()
     return {"message": f"已删除 {count} 个椒图设备及关联数据", "deleted": count}
@@ -236,6 +239,63 @@ def list_servers(
     items = q.order_by(QianXinServer.id).offset((page - 1) * size).limit(size).all()
     return PaginatedResponse(
         items=[QianXinServerOut.model_validate(s) for s in items],
+        total=total, page=page, size=size, pages=pages,
+    )
+
+
+# ─── 告警信息 ───
+
+@router.get("/{device_id}/alerts/levels")
+def list_alert_levels(
+    device_id: int,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    _check_device(db, device_id)
+    rows = db.query(QianXinAlert.level_desc).filter(
+        QianXinAlert.device_id == device_id,
+        QianXinAlert.level_desc != "",
+    ).distinct().all()
+    return {"levels": sorted(r[0] for r in rows if r[0])}
+
+
+@router.get("/{device_id}/alerts")
+def list_alerts(
+    device_id: int,
+    page: int = Query(1, ge=1),
+    size: int = Query(20, ge=1, le=500),
+    search: str = Query("", max_length=256),
+    level: str = Query("", max_length=32),
+    deal_status: int = Query(None),
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    _check_device(db, device_id)
+    q = db.query(QianXinAlert).filter(QianXinAlert.device_id == device_id)
+    if search:
+        q = q.filter(
+            QianXinAlert.machine_name.contains(search) |
+            QianXinAlert.inner_ip.contains(search) |
+            QianXinAlert.attack_ip.contains(search) |
+            QianXinAlert.type_name.contains(search) |
+            QianXinAlert.threat_type.contains(search) |
+            QianXinAlert.threat_source.contains(search) |
+            QianXinAlert.event_uuid.contains(search) |
+            QianXinAlert.alert_uuid.contains(search) |
+            QianXinAlert.text.contains(search)
+        )
+    if level:
+        q = q.filter(QianXinAlert.level_desc == level)
+    if deal_status is not None:
+        q = q.filter(QianXinAlert.deal_status == deal_status)
+    total = q.count()
+    pages = ceil(total / size) if total > 0 else 0
+    items = q.order_by(
+        QianXinAlert.standard_timestamp.desc(),
+        QianXinAlert.id.desc(),
+    ).offset((page - 1) * size).limit(size).all()
+    return PaginatedResponse(
+        items=[QianXinAlertOut.model_validate(a) for a in items],
         total=total, page=page, size=size, pages=pages,
     )
 

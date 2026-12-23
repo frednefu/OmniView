@@ -11,7 +11,7 @@ from app.models.esxi_host import EsxiHost
 from app.models.datastore import Datastore
 from app.models.f5 import F5Device, F5VirtualServer, F5PoolMember, F5Rule, F5ApplicationMap
 from app.models.zdns import ZDNSDevice, ZDNSRecord, ZDNSDomainMap
-from app.models.qax import QianXinDevice, QianXinServer, QianXinPort, QianXinProcess, QianXinSoftware
+from app.models.qax import QianXinDevice, QianXinServer, QianXinPort, QianXinProcess, QianXinSoftware, QianXinAlert
 from app.models.scan_worker import ScanWorker
 from app.models.department import Department
 from app.models.staff_info import StaffInfo
@@ -27,4 +27,4 @@ from app.models.backup_history import BackupHistory
 from app.models.system_asset_link import SystemAssetLink
 from app.models.topo_position import TopoPosition
 
-__all__ = ["User", "Switch", "ScanResult", "RouteTable", "ScanLog", "ScanStep", "Subnet", "History", "VCenter", "VMInventory", "EsxiHost", "Datastore", "F5Device", "F5VirtualServer", "F5PoolMember", "F5Rule", "F5ApplicationMap", "ZDNSDevice", "ZDNSRecord", "ZDNSDomainMap", "QianXinDevice", "QianXinServer", "QianXinPort", "QianXinProcess", "QianXinSoftware", "ScanWorker", "Department", "StaffInfo", "ApiConfig", "AssetInventory", "DingJiaDevice", "DingJiaBackupRecord", "InfoSystem", "DjDjRecord", "IcpRecord", "SupplyChain", "SharedLink", "OperationLog", "DomainInventory", "BackupJob", "BackupHistory", "SystemAssetLink", "TopoPosition"]
+__all__ = ["User", "Switch", "ScanResult", "RouteTable", "ScanLog", "ScanStep", "Subnet", "History", "VCenter", "VMInventory", "EsxiHost", "Datastore", "F5Device", "F5VirtualServer", "F5PoolMember", "F5Rule", "F5ApplicationMap", "ZDNSDevice", "ZDNSRecord", "ZDNSDomainMap", "QianXinDevice", "QianXinServer", "QianXinPort", "QianXinProcess", "QianXinSoftware", "QianXinAlert", "ScanWorker", "Department", "StaffInfo", "ApiConfig", "AssetInventory", "DingJiaDevice", "DingJiaBackupRecord", "InfoSystem", "DjDjRecord", "IcpRecord", "SupplyChain", "SharedLink", "OperationLog", "DomainInventory", "BackupJob", "BackupHistory", "SystemAssetLink", "TopoPosition"]

@@ -100,6 +100,7 @@ async def lifespan(app: FastAPI):
             conn.commit()
     except Exception:
         pass
+    _migrate_columns("qax_devices", [("last_alert_count", "INTEGER DEFAULT 0")])
     _migrate_columns("datastores", [("mounted_host_count", "INTEGER DEFAULT 0"), ("storage_type", "VARCHAR(16) DEFAULT ''")])
     _migrate_columns("switches", [
         ("last_scan_status", "VARCHAR(16)"),

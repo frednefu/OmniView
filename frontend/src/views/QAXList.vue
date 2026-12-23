@@ -53,6 +53,11 @@
             {{ row.last_server_count || 0 }}
           </template>
         </el-table-column>
+        <el-table-column label="告警数" width="90">
+          <template #default="{ row }">
+            {{ row.last_alert_count || 0 }}
+          </template>
+        </el-table-column>
         <el-table-column prop="enabled" label="状态" width="80">
           <template #default="{ row }">
             <el-tag :type="row.enabled ? 'success' : 'info'" size="small">

@@ -1,5 +1,6 @@
 """奇安信椒图（云锁）API 采集引擎"""
 import hashlib
+import json
 import time
 import asyncio
 import logging
@@ -9,10 +10,16 @@ import urllib3
 import requests
 
 from app.database import SessionLocal
-from app.models.qax import QianXinDevice, QianXinServer, QianXinPort, QianXinProcess, QianXinSoftware
+from app.models.qax import QianXinDevice, QianXinServer, QianXinPort, QianXinProcess, QianXinSoftware, QianXinAlert
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 logger = logging.getLogger(__name__)
+
+# 告警同步参数
+ALERT_INITIAL_DAYS = 2            # 首次同步回溯天数
+ALERT_OVERLAP_MS = 2 * 3600 * 1000  # 增量同步前后重叠 2 小时，防漏
+ALERT_PAGE_SIZE = 500             # 每页条数（接口支持 1000，500 响应约 4MB）
+ALERT_MAX_PAGES = 100             # 单次同步最多页数（上限 5 万条）
 
 
 class QianXinClient:
@@ -107,6 +114,53 @@ class QianXinClient:
             {"machineUuid": machine_uuid},
         )
 
+    # ── 告警信息（威胁总览-威胁列表） ──
+
+    def get_threat_list(self, page: int = 1, size: int = 500,
+                        start_time: int = 0, end_time: int = 0) -> dict:
+        """获取威胁总览-威胁列表（单页）。startTime/endTime 必填，毫秒时间戳。"""
+        return self._post(
+            "/api/eventSrv/threatOverviewController/listThreat",
+            {
+                "currentPage": page,
+                "maxResults": size,
+                "startTime": int(start_time),
+                "endTime": int(end_time),
+            },
+        )
+
+    def get_all_alerts(self, start_time: int, end_time: int,
+                       page_size: int = ALERT_PAGE_SIZE,
+                       max_pages: int = ALERT_MAX_PAGES) -> list:
+        """按时间窗口分页获取告警信息（接口默认按时间升序返回）。"""
+        all_items = []
+        page = 1
+        while page <= max_pages:
+            result = self.get_threat_list(page, page_size, start_time, end_time)
+            items = _safe_list(result)
+            if not items:
+                break
+            all_items.extend(items)
+            inner = result.get("data")
+            total = inner.get("total") if isinstance(inner, dict) else 0
+            if not total or len(all_items) >= int(total):
+                break
+            page += 1
+        return all_items
+
+
+def _to_int(val):
+    """安全转换为 int，空值/非数字返回 None。"""
+    if val is None or val == "":
+        return None
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        try:
+            return int(float(val))
+        except (TypeError, ValueError):
+            return None
+
 
 def _safe_list(data: dict, key: str = "list") -> list:
     if isinstance(data, list):
@@ -180,6 +234,7 @@ async def _run_qax_scan_async(device_id: int, scan_log_id: int | None = None):
         append_log(scan_log_id, f"开始椒图扫描 device_id={device_id}")
 
     server_count = 0
+    alert_count = 0
     detail_success = 0
     detail_failed = 0
     scan_success = False
@@ -247,7 +302,7 @@ async def _run_qax_scan_async(device_id: int, scan_log_id: int | None = None):
             _wipe_qax_data(device_id)
             server_count = 0
             scan_success = True
-            _finalize_scan_success(device_id, start_time, server_count, 0, 0)
+            _finalize_scan_success(device_id, start_time, server_count, 0, 0, _count_qax_alerts(device_id))
             _write_qax_history(device_id, device_name, old_by_key, {})
             if scan_log_id:
                 update_progress(scan_log_id, 100)
@@ -323,6 +378,41 @@ async def _run_qax_scan_async(device_id: int, scan_log_id: int | None = None):
             append_log(scan_log_id, f"采集汇总: 端口 {total_ports} 个, 进程 {total_procs} 个, 软件 {total_sw} 个")
         logger.info("椒图扫描阶段3完成 device=%s 详情成功=%s 失败=%s 端口=%s 进程=%s 软件=%s",
                     device_name, detail_success, detail_failed, total_ports, total_procs, total_sw)
+
+        # 阶段 3.5：采集告警信息（威胁总览-威胁列表）
+        # 告警采集失败（如无接口权限/授权到期）不影响资产采集结果，仅记录失败步骤
+        logger.info("椒图扫描告警采集开始 device=%s", device_name)
+        if scan_log_id:
+            update_progress(scan_log_id, 82, "采集告警信息")
+            step_alert_id = add_step(scan_log_id, 4, "采集告警信息")
+        else:
+            step_alert_id = 0
+        try:
+            now_ms = int(time.time() * 1000)
+            last_ts = _get_alert_cursor(device_id)
+            if last_ts:
+                alert_start = int(last_ts) - ALERT_OVERLAP_MS
+                if scan_log_id:
+                    append_log(scan_log_id, f"告警增量同步起点: {datetime.fromtimestamp(alert_start / 1000):%Y-%m-%d %H:%M:%S}")
+            else:
+                alert_start = now_ms - ALERT_INITIAL_DAYS * 86400 * 1000
+                if scan_log_id:
+                    append_log(scan_log_id, f"告警首次同步回溯 {ALERT_INITIAL_DAYS} 天")
+            alerts = await loop.run_in_executor(None, client.get_all_alerts, alert_start, now_ms)
+            synced = _write_qax_alerts(device_id, alerts)
+            alert_count = _count_qax_alerts(device_id)
+            if scan_log_id:
+                finish_step(step_alert_id, "success", alert_count, synced)
+                append_log(scan_log_id, f"告警信息采集完成: 本次同步 {synced} 条，当前共 {alert_count} 条")
+            logger.info("椒图扫描告警采集完成 device=%s 本次同步=%s 总告警=%s",
+                        device_name, synced, alert_count)
+        except Exception as e:
+            alert_error = str(e)
+            if scan_log_id:
+                finish_step(step_alert_id, "failed", 0, 0, alert_error)
+                append_log(scan_log_id, f"告警信息采集失败: {alert_error}")
+            logger.warning("椒图告警采集失败 device=%s: %s", device_name, alert_error)
+
         scan_success = True
 
     except Exception as e:
@@ -337,8 +427,8 @@ async def _run_qax_scan_async(device_id: int, scan_log_id: int | None = None):
         # 阶段 4：变更历史 + 最终状态
         logger.info("椒图扫描阶段4开始 device=%s 写入变更历史...", device_name)
         if scan_log_id:
-            update_progress(scan_log_id, 85, "写入变更历史")
-            step4_id = add_step(scan_log_id, 4, "变更检测")
+            update_progress(scan_log_id, 92, "写入变更历史")
+            step4_id = add_step(scan_log_id, 5, "变更检测")
         try:
             db = SessionLocal()
             try:
@@ -361,7 +451,7 @@ async def _run_qax_scan_async(device_id: int, scan_log_id: int | None = None):
             logger.exception("写入椒图变更历史失败 device_id=%s", device_id)
 
         try:
-            _finalize_scan_success(device_id, start_time, server_count, detail_success, detail_failed)
+            _finalize_scan_success(device_id, start_time, server_count, detail_success, detail_failed, alert_count)
         except Exception:
             logger.exception("更新椒图设备成功状态失败 device_id=%s", device_id)
             # 回退方案：直接用底层更新
@@ -374,6 +464,7 @@ async def _run_qax_scan_async(device_id: int, scan_log_id: int | None = None):
                         "last_scan_status": "success",
                         "last_scan_time": datetime.now(),
                         "last_server_count": server_count,
+                        "last_alert_count": alert_count,
                         "last_scan_error": None,
                     }, synchronize_session=False)
                     db.commit()
@@ -383,8 +474,8 @@ async def _run_qax_scan_async(device_id: int, scan_log_id: int | None = None):
                 logger.exception("回退更新也失败 device_id=%s", device_id)
 
         duration = round((datetime.now() - start_time).total_seconds(), 1)
-        logger.info("椒图扫描完成 device=%s 服务器=%s 详情成功=%s 失败=%s 耗时=%ss",
-                    device_name, server_count, detail_success, detail_failed, duration)
+        logger.info("椒图扫描完成 device=%s 服务器=%s 告警=%s 详情成功=%s 失败=%s 耗时=%ss",
+                    device_name, server_count, alert_count, detail_success, detail_failed, duration)
 
     # 更新扫描日志（无论成功或失败都执行）
     if scan_log_id:
@@ -502,8 +593,159 @@ def _write_qax_server_details(device_id: int, server_id: int,
         db.close()
 
 
+def _get_alert_cursor(device_id: int):
+    """获取该设备已同步告警的最大 standard_timestamp（毫秒）。"""
+    db = SessionLocal()
+    try:
+        row = db.query(QianXinAlert.standard_timestamp).filter(
+            QianXinAlert.device_id == device_id,
+            QianXinAlert.standard_timestamp.isnot(None),
+        ).order_by(QianXinAlert.standard_timestamp.desc()).first()
+        return row[0] if row else None
+    finally:
+        db.close()
+
+
+def _count_qax_alerts(device_id: int) -> int:
+    """统计该设备当前已存储的告警总数。"""
+    db = SessionLocal()
+    try:
+        return db.query(QianXinAlert).filter(QianXinAlert.device_id == device_id).count()
+    finally:
+        db.close()
+
+
+def _map_alert_row(device_id: int, a: dict) -> dict:
+    """将威胁列表单条数据映射为 qax_alerts 表字段，并生成精简详情 JSON。"""
+    machine = a.get("machine") if isinstance(a.get("machine"), dict) else {}
+    src = a.get("sourceIpAddress") if isinstance(a.get("sourceIpAddress"), dict) else {}
+    subject = a.get("subject") if isinstance(a.get("subject"), dict) else {}
+    obj = a.get("object") if isinstance(a.get("object"), dict) else {}
+    rule = a.get("ruleInfo") if isinstance(a.get("ruleInfo"), dict) else {}
+
+    attack_ip = str(src.get("attackIp") or src.get("ipAddress") or src.get("ip") or "")
+    if not attack_ip:
+        attack_ip = str(a.get("ip") or "")
+
+    groups = a.get("groups")
+    if isinstance(groups, list):
+        groups_str = ",".join(str(g) for g in groups if g is not None)
+    else:
+        groups_str = str(groups or "")
+
+    # 精简详情：去掉 fullTree/html/userAndSettings 等大字段，保留研判关键信息
+    compact = {
+        "uuid": a.get("uuid"),
+        "eventId": a.get("eventId"),
+        "eventUuid": a.get("eventUuid"),
+        "typeName": a.get("typeName"),
+        "groupName": a.get("groupName"),
+        "text": a.get("text"),
+        "description": a.get("description"),
+        "threatSource": a.get("threatSource"),
+        "threatType": a.get("threatType"),
+        "primarySource": a.get("primarySource"),
+        "secondarySource": a.get("secondarySource"),
+        "levelDesc": a.get("levelDesc"),
+        "score": a.get("score"),
+        "result": a.get("result"),
+        "accuracy": a.get("accuracy"),
+        "dealStatus": a.get("dealStatus"),
+        "dealUser": a.get("dealUser"),
+        "dealSuggestion": a.get("dealSuggestion"),
+        "processingMethod": a.get("processingMethod"),
+        "standardTimestamp": a.get("standardTimestamp"),
+        "localTimestamp": a.get("localTimestamp"),
+        "firstHappenTime": a.get("firstHappenTime"),
+        "lastHappenTime": a.get("lastHappenTime"),
+        "dealTime": a.get("dealTime"),
+        "machine": {k: machine.get(k) for k in (
+            "uuid", "machineName", "innerIp", "intranetIp", "extranetIp", "ipv4",
+            "ipv6", "operatingSystem", "osType", "onlineStatus", "machineGroup",
+        ) if k in machine},
+        "sourceIpAddress": src,
+        "subject": {k: subject.get(k) for k in (
+            "user", "process", "path", "pid", "ppid", "pcmd", "ppcmd", "fileHash",
+            "fileMd5", "serviceId",
+        ) if subject.get(k) is not None},
+        "object": {k: obj.get(k) for k in (
+            "process", "path", "cmdline", "command", "ip", "port", "userName",
+            "domain", "url", "file", "regkey", "regvalue", "dir", "pid",
+        ) if obj.get(k) is not None},
+        "ruleInfo": rule,
+    }
+
+    return {
+        "device_id": device_id,
+        "alert_uuid": str(a.get("uuid") or ""),
+        "event_uuid": str(a.get("eventUuid") or ""),
+        "machine_uuid": str(a.get("machineUuid") or machine.get("uuid") or ""),
+        "machine_name": str(machine.get("machineName") or a.get("machineName") or ""),
+        "inner_ip": str(machine.get("innerIp") or machine.get("intranetIp") or a.get("innerIp") or ""),
+        "attack_ip": attack_ip,
+        "type_name": str(a.get("typeName") or ""),
+        "threat_type": str(a.get("threatType") or ""),
+        "threat_source": str(a.get("threatSource") or ""),
+        "groups": groups_str[:255],
+        "level_desc": str(a.get("levelDesc") or ""),
+        "status": _to_int(a.get("status")),
+        "result": _to_int(a.get("result")),
+        "accuracy": _to_int(a.get("accuracy")),
+        "score": _to_int(a.get("score")),
+        "group_name": str(a.get("groupName") or ""),
+        "text": str(a.get("text") or ""),
+        "description": str(a.get("description") or ""),
+        "rule_name": str(rule.get("ruleName") or ""),
+        "deal_status": _to_int(a.get("dealStatus")),
+        "deal_time": _to_int(a.get("dealTime")),
+        "standard_timestamp": _to_int(a.get("standardTimestamp")),
+        "first_happen_time": _to_int(a.get("firstHappenTime")),
+        "last_happen_time": _to_int(a.get("lastHappenTime")),
+        "director": str(a.get("director") or ""),
+        "raw_json": json.dumps(compact, ensure_ascii=False),
+    }
+
+
+def _write_qax_alerts(device_id: int, alerts: list) -> int:
+    """按 alert_uuid 增量 upsert 告警信息，返回本次写入条数。"""
+    db = SessionLocal()
+    try:
+        existing = {}
+        for row in db.query(QianXinAlert.id, QianXinAlert.alert_uuid).filter(
+            QianXinAlert.device_id == device_id
+        ).all():
+            existing[row[1]] = row[0]
+
+        inserts, updates = [], []
+        for a in alerts:
+            data = _map_alert_row(device_id, a)
+            uid = data["alert_uuid"]
+            if not uid:
+                continue
+            if uid in existing:
+                if existing[uid] is None:
+                    continue  # 本批次已新增
+                data["id"] = existing[uid]
+                updates.append(data)
+            else:
+                existing[uid] = None
+                inserts.append(data)
+
+        if inserts:
+            db.bulk_insert_mappings(QianXinAlert, inserts)
+        if updates:
+            db.bulk_update_mappings(QianXinAlert, updates)
+        db.commit()
+        return len(inserts) + len(updates)
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
 def _finalize_scan_success(device_id: int, start_time, server_count: int,
-                           detail_success: int, detail_failed: int):
+                           detail_success: int, detail_failed: int, alert_count: int = 0):
     """更新设备扫描状态为成功。"""
     duration = round((datetime.now() - start_time).total_seconds(), 1)
     db = SessionLocal()
@@ -514,6 +756,7 @@ def _finalize_scan_success(device_id: int, start_time, server_count: int,
             dev.last_scan_time = datetime.now()
             dev.last_scan_duration = duration
             dev.last_server_count = server_count
+            dev.last_alert_count = alert_count
             dev.last_scan_error = None
             db.commit()
     finally:

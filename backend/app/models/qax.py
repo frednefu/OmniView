@@ -1,5 +1,5 @@
 """奇安信椒图（云锁）服务器安全管理 — 设备与扫描数据模型"""
-from sqlalchemy import Column, Integer, String, Boolean, Float, DateTime, ForeignKey, Text, func
+from sqlalchemy import Column, Integer, BigInteger, String, Boolean, Float, DateTime, ForeignKey, Text, func
 from sqlalchemy.orm import relationship
 from app.database import Base
 
@@ -19,6 +19,7 @@ class QianXinDevice(Base):
     last_scan_time = Column(DateTime, nullable=True)
     last_scan_duration = Column(Float, nullable=True)
     last_server_count = Column(Integer, nullable=False, default=0)
+    last_alert_count = Column(Integer, nullable=False, default=0)
     last_scan_error = Column(Text, nullable=True)
 
     created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
@@ -26,6 +27,7 @@ class QianXinDevice(Base):
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
 
     servers = relationship("QianXinServer", back_populates="device", cascade="all, delete-orphan")
+    alerts = relationship("QianXinAlert", back_populates="device", cascade="all, delete-orphan")
 
 
 class QianXinServer(Base):
@@ -92,6 +94,43 @@ class QianXinProcess(Base):
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
 
     server = relationship("QianXinServer", back_populates="processes")
+
+
+class QianXinAlert(Base):
+    """告警信息（威胁总览-威胁列表）— 每次扫描全量刷新"""
+    __tablename__ = "qax_alerts"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    device_id = Column(Integer, ForeignKey("qax_devices.id", ondelete="CASCADE"), nullable=False, index=True)
+    alert_uuid = Column(String(255), default="", index=True)
+    event_uuid = Column(String(64), default="")
+    machine_uuid = Column(String(64), default="", index=True)
+    machine_name = Column(String(255), default="")
+    inner_ip = Column(String(128), default="")
+    attack_ip = Column(String(128), default="")
+    type_name = Column(String(128), default="")
+    threat_type = Column(String(128), default="")
+    threat_source = Column(String(255), default="")
+    groups = Column(String(255), default="")
+    level_desc = Column(String(32), default="", index=True)
+    status = Column(Integer, nullable=True)
+    result = Column(Integer, nullable=True)
+    accuracy = Column(Integer, nullable=True)
+    score = Column(Integer, nullable=True)
+    group_name = Column(String(128), default="")
+    text = Column(Text, nullable=True)
+    description = Column(Text, nullable=True)
+    rule_name = Column(String(255), default="")
+    deal_status = Column(Integer, nullable=True, index=True)
+    deal_time = Column(BigInteger, nullable=True)
+    standard_timestamp = Column(BigInteger, nullable=True, index=True)
+    first_happen_time = Column(BigInteger, nullable=True)
+    last_happen_time = Column(BigInteger, nullable=True)
+    director = Column(String(255), default="")
+    raw_json = Column(Text, nullable=True)
+    created_at = Column(DateTime, server_default=func.now(), nullable=False)
+
+    device = relationship("QianXinDevice", back_populates="alerts")
 
 
 class QianXinSoftware(Base):

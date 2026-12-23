@@ -36,6 +36,14 @@ export function deleteAllQAXDevices() {
   return api.delete('/qax/all').then((r) => r.data)
 }
 
+export function getQAXAlerts(id, params) {
+  return api.get(`/qax/${id}/alerts`, { params }).then((r) => r.data)
+}
+
+export function getQAXAlertLevels(id) {
+  return api.get(`/qax/${id}/alerts/levels`).then((r) => r.data)
+}
+
 export function getQAXServers(id, params) {
   return api.get(`/qax/${id}/servers`, { params }).then((r) => r.data)
 }
