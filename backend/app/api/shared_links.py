@@ -1,7 +1,9 @@
 """外链填报 API — 创建/管理临时外链 + 外部访问。"""
 import hashlib
+import hmac
+import os
 from datetime import datetime, timezone, timedelta
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
 
@@ -30,18 +32,35 @@ class CreateLinkBody(BaseModel):
     expire_hours: int = 0       # 0=永不过期
 
 
+_PBKDF2_ITERATIONS = 120000
+
+
 def _hash_pwd(pwd: str) -> str | None:
+    """使用 PBKDF2-HMAC-SHA256 加盐哈希（长度 118，适配 password 列 VARCHAR(128)）。"""
     if not pwd or not pwd.strip():
         return None
-    return hashlib.sha256(pwd.encode()).hexdigest()
+    salt = os.urandom(16)
+    digest = hashlib.pbkdf2_hmac("sha256", pwd.encode("utf-8"), salt, _PBKDF2_ITERATIONS)
+    return f"pbkdf2_sha256${_PBKDF2_ITERATIONS}${salt.hex()}${digest.hex()}"
 
 
 def _check_pwd(pwd: str, hashed: str | None) -> bool:
     if not hashed:
         return True
-    if not pwd:
+    if not pwd or len(pwd) > 256:
         return False
-    return hashlib.sha256(pwd.encode()).hexdigest() == hashed
+    if hashed.startswith("pbkdf2_sha256$"):
+        try:
+            _, iterations, salt_hex, digest_hex = hashed.split("$", 3)
+            calc = hashlib.pbkdf2_hmac(
+                "sha256", pwd.encode("utf-8"), bytes.fromhex(salt_hex), int(iterations)
+            ).hex()
+            return hmac.compare_digest(calc, digest_hex)
+        except (ValueError, TypeError):
+            return False
+    # 兼容历史 SHA-256 外链密码，使用常量时间比较
+    legacy = hashlib.sha256(pwd.encode("utf-8")).hexdigest()
+    return hmac.compare_digest(legacy, hashed)
 
 
 # ── 管理端 API ──
@@ -120,11 +139,14 @@ def create_link(body: CreateLinkBody, db: Session = Depends(get_db), user=Depend
 @router.get("/by-target")
 def list_links(target_type: str = "supply_chain", target_id: int = Query(...),
                db: Session = Depends(get_db), user=Depends(get_current_user)):
-    """查询某个记录的所有外链。"""
-    links = db.query(SharedLink).filter(
+    """查询某个记录的所有外链（非管理员仅能查看自己创建的外链）。"""
+    q = db.query(SharedLink).filter(
         SharedLink.target_type == target_type,
         SharedLink.target_id == target_id,
-    ).order_by(SharedLink.created_at.desc()).all()
+    )
+    if not _is_admin(user):
+        q = q.filter(SharedLink.created_by == user.id)
+    links = q.order_by(SharedLink.created_at.desc()).all()
     return {"items": [{
         "id": l.id, "token": l.token, "title": l.title,
         "has_password": bool(l.password), "is_active": l.is_active,
@@ -164,8 +186,10 @@ def delete_link(token: str, db: Session = Depends(get_db), user=Depends(get_curr
 # ── 外部访问 API（无需登录）──
 
 @router.get("/shared/{token}")
-def access_shared(token: str, password: str = Query(""), db: Session = Depends(get_db)):
+def access_shared(token: str, password: str = Query(""), x_share_password: str = Header(""),
+                  db: Session = Depends(get_db)):
     """外部访问：验证外链并返回填报数据。"""
+    password = x_share_password or password
     link = db.query(SharedLink).filter(SharedLink.token == token).first()
     if not link:
         raise HTTPException(404, "外链不存在或已删除")
@@ -187,7 +211,7 @@ def access_shared(token: str, password: str = Query(""), db: Session = Depends(g
         if not target:
             raise HTTPException(404, "记录不存在")
         data = {c.name: getattr(target, c.name) for c in target.__table__.columns
-                if c.name not in ("id", "created_at", "updated_at")}
+                if c.name not in ("id", "created_at", "updated_at", "created_by", "claimed_by", "claimed_at")}
         # 日期转字符串
         for k, v in data.items():
             if hasattr(v, 'isoformat'):
@@ -200,7 +224,7 @@ def access_shared(token: str, password: str = Query(""), db: Session = Depends(g
         if not target:
             raise HTTPException(404, "记录不存在")
         data = {c.name: getattr(target, c.name) for c in target.__table__.columns
-                if c.name not in ("id", "created_at", "updated_at")}
+                if c.name not in ("id", "created_at", "updated_at", "created_by", "claimed_by", "claimed_at")}
         for k, v in data.items():
             if hasattr(v, 'isoformat'):
                 data[k] = v.isoformat()
@@ -211,8 +235,10 @@ def access_shared(token: str, password: str = Query(""), db: Session = Depends(g
 
 
 @router.post("/shared/{token}")
-def save_shared(token: str, body: dict, password: str = Query(""), db: Session = Depends(get_db)):
+def save_shared(token: str, body: dict, password: str = Query(""), x_share_password: str = Header(""),
+                db: Session = Depends(get_db)):
     """外部保存：通过外链提交填报数据。"""
+    password = x_share_password or password
     link = db.query(SharedLink).filter(SharedLink.token == token).first()
     if not link:
         raise HTTPException(404, "外链不存在或已删除")
@@ -230,7 +256,7 @@ def save_shared(token: str, body: dict, password: str = Query(""), db: Session =
             raise HTTPException(404, "记录不存在")
 
         valid_cols = {c.name for c in target.__table__.columns
-                      if c.name not in ("id", "created_at", "updated_at")}
+                      if c.name not in ("id", "created_at", "updated_at", "created_by", "claimed_by", "claimed_at")}
         changed = []
         for k, v in body.items():
             if k in valid_cols:
@@ -249,7 +275,7 @@ def save_shared(token: str, body: dict, password: str = Query(""), db: Session =
         if not target:
             raise HTTPException(404, "记录不存在")
         valid_cols = {c.name for c in target.__table__.columns
-                      if c.name not in ("id", "created_at", "updated_at", "asset_id")}
+                      if c.name not in ("id", "created_at", "updated_at", "asset_id", "created_by", "claimed_by", "claimed_at")}
         changed = []
         for k, v in body.items():
             if k in valid_cols:

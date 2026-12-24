@@ -67,14 +67,14 @@ def assign_assets(
             continue
         updates = ["claim_status='manual'", "claimed_at=NOW()"]
         if body.department_id:
-            updates.append(f"department_id={body.department_id}")
+            updates.append("department_id=:d")
         if body.user_id:
-            updates.append(f"owner_user_id={body.user_id}")
-            updates.append(f"claimed_by={body.user_id}")
+            updates.append("owner_user_id=:u")
+            updates.append("claimed_by=:u")
         set_clause = ", ".join(updates)
         db.execute(text(
-            f"INSERT INTO asset_inventory (vm_name, department_id, owner_user_id, claim_status, claimed_by, claimed_at) "
-            f"VALUES (:n, :d, :u, 'manual', :c, NOW()) "
+            "INSERT INTO asset_inventory (vm_name, department_id, owner_user_id, claim_status, claimed_by, claimed_at) "
+            "VALUES (:n, :d, :u, 'manual', :c, NOW()) "
             f"ON DUPLICATE KEY UPDATE {set_clause}"
         ), {"n": vm.vm_name, "d": body.department_id, "u": body.user_id, "c": body.user_id})
         assigned += 1

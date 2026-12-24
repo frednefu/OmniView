@@ -7,6 +7,7 @@ from app.models.user import User
 from app.schemas.user import UserLogin, PasswordChange, ProfileUpdate, TokenOut, UserOut
 from app.utils.security import hash_password, verify_password, create_access_token
 from app.api.deps import get_current_user
+from app.utils.upload_safety import MAX_IMAGE_BYTES, read_upload_limited, validate_image_upload
 
 router = APIRouter(prefix="/auth", tags=["认证"])
 UPLOAD_DIR = "uploads/avatars"
@@ -51,13 +52,12 @@ def update_profile(body: ProfileUpdate, current_user: User = Depends(get_current
 @router.post("/avatar")
 def upload_avatar(file: UploadFile, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """上传头像，返回 URL。"""
-    ext = os.path.splitext(file.filename or ".png")[1] or ".png"
-    if ext.lower() not in (".png", ".jpg", ".jpeg", ".gif", ".webp"):
-        raise HTTPException(400, "仅支持 png/jpg/jpeg/gif/webp 格式")
+    data = read_upload_limited(file, MAX_IMAGE_BYTES, "头像文件不能超过 5 MB")
+    ext = validate_image_upload(file, data)
     name = f"avatar_{current_user.id}_{uuid.uuid4().hex[:8]}{ext}"
     filepath = os.path.join(UPLOAD_DIR, name)
     with open(filepath, "wb") as f:
-        f.write(file.file.read())
+        f.write(data)
     url = f"/uploads/avatars/{name}"
     current_user.avatar_url = url
     db.commit()

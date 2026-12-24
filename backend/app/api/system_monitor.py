@@ -139,7 +139,8 @@ def list_systems(
     if manager:
         base = base.filter(InfoSystem.manager_name.contains(manager))
 
-    systems = base.order_by(InfoSystem.system_name).all()
+    # 按添加时间倒序排列（最新添加的在最前）
+    systems = base.order_by(InfoSystem.created_at.desc(), InfoSystem.id.desc()).all()
     items = []
     for s in systems:
         asset_count = db.query(sa_func.count(SystemAssetLink.id)).filter(
@@ -885,21 +886,25 @@ def auto_link_assets(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
-    """自动关联：从系统域名出发，递归关联下游全部资产。
-    链路：域名 → ZDNS IP → F5 VS/ApplicationMap → Pool成员IP → VM → 备份/椒图"""
+    """自动关联（按准确链路）：
+    信息系统 → 域名 → ZDNS 公网 IP → F5 VS（匹配公网 IP）→ VS 的 iRules/ApplicationMap
+    按域名获取 Pool 名称 → Pool 成员（内网 IP）→ 虚拟机 → 备份/椒图。
+    若 VS 无域名规则映射且直接绑定 Pool（无 iRule 域名路由），则直接取 VS 默认 Pool 成员。
+    """
     sys = db.query(InfoSystem).filter(InfoSystem.id == system_id).first()
     if not sys:
         raise HTTPException(404, "信息系统不存在")
 
     added = 0
+    removed = 0
     seen = set()
+    existing_links = db.query(SystemAssetLink).filter(
+        SystemAssetLink.info_system_id == system_id
+    ).all()
     # 按规范化标识去重（避免 qax 的 machine@@ip 与 machine 形式重复关联）
-    seen_norm = {
-        (l.asset_type, _norm_link_key(l.asset_type, l.asset_key))
-        for l in db.query(SystemAssetLink).filter(
-            SystemAssetLink.info_system_id == system_id
-        ).all()
-    }
+    seen_norm = {(l.asset_type, _norm_link_key(l.asset_type, l.asset_key)) for l in existing_links}
+    desired_f5_vs = set()
+    desired_f5_member = set()
 
     def _link(at: str, ak: str, label: str = "", notes: str = ""):
         nonlocal added
@@ -917,11 +922,31 @@ def auto_link_assets(
         ))
         added += 1
 
+    def _link_f5_vs(vs_name: str):
+        if not vs_name:
+            return
+        desired_f5_vs.add(_norm_link_key("f5_vs", vs_name))
+        _link("f5_vs", vs_name, "负载均衡")
+
+    def _link_f5_member(pool_name: str, member_ip: str, member_port):
+        if not member_ip:
+            return
+        mk = f"{pool_name or ''}:{member_ip}:{member_port or ''}"
+        desired_f5_member.add(_norm_link_key("f5_member", mk))
+        _link("f5_member", mk, "负载均衡")
+
+    def _clean_domain(raw: str) -> str:
+        d = (raw or "").strip().lower()
+        for p in ("https://", "http://"):
+            if d.startswith(p):
+                d = d[len(p):]
+        return d.split("/")[0].split(":")[0].strip().strip(".")
+
     # ── 1. 系统域名 ──
     domains = set()
     if sys.domain:
-        for d in sys.domain.replace(",", " ").replace(";", " ").split():
-            d = d.strip()
+        for raw in sys.domain.replace(",", " ").replace(";", " ").replace("，", " ").split():
+            d = _clean_domain(raw)
             if d:
                 domains.add(d)
                 _link("domain", d, "域名")
@@ -930,57 +955,96 @@ def auto_link_assets(
         SystemAssetLink.info_system_id == system_id,
         SystemAssetLink.asset_type == "domain",
     ).all():
-        if l.asset_key:
-            domains.add(l.asset_key)
+        d = _clean_domain(l.asset_key or "")
+        if d:
+            domains.add(d)
 
-    # ── 2. 域名 → ZDNS IP → F5 ApplicationMap (完整映射链路) ──
-    all_member_ips = set()  # 收集所有成员IP用于VM匹配
-    f5_app_rows = []
-    if domains:
-        f5_app_rows = db.query(F5ApplicationMap).filter(
-            F5ApplicationMap.domain_name.in_(domains),
-            F5ApplicationMap.source == "irule",
-        ).all()
-    if not f5_app_rows and domains:
-        # 域名无irule映射，尝试通过域名IP找VS
-        for domain in domains:
-            zdns_ips = db.query(ZDNSDomainMap.ip_address).filter(
-                ZDNSDomainMap.domain_name == domain, ZDNSDomainMap.ip_address != "",
-            ).distinct().all()
-            for (ip,) in zdns_ips:
-                f5_app_rows += db.query(F5ApplicationMap).filter(
-                    F5ApplicationMap.vs_ip == ip,
-                ).all()
-
-    # 从 ApplicationMap 提取 VS 和成员
-    for am in f5_app_rows:
-        if am.vs_name:
-            _link("f5_vs", am.vs_name, "负载均衡")
-        if am.member_ip:
-            mk = f"{am.pool_name or ''}:{am.member_ip}:{am.member_port or ''}"
-            _link("f5_member", mk, "负载均衡")
-            all_member_ips.add(am.member_ip)
-
-    # ── 3. 域名IP → VS(无ApplicationMap兜底) + 直接F5PoolMember ──
-    for domain in domains:
-        zdns_ips = db.query(ZDNSDomainMap.ip_address).filter(
-            ZDNSDomainMap.domain_name == domain, ZDNSDomainMap.ip_address != "",
+    def _get_public_ips(domain: str) -> list:
+        ips = []
+        rows = db.query(ZDNSDomainMap.ip_address).filter(
+            sa_func.lower(ZDNSDomainMap.domain_name) == domain,
+            ZDNSDomainMap.record_type.in_(["A", "AAAA"]),
+            ZDNSDomainMap.ip_address != "",
         ).distinct().all()
-        for (ip,) in zdns_ips:
-            # VS 直接匹配IP
-            for vs in db.query(F5VirtualServer).filter(F5VirtualServer.vs_ip == ip).all():
-                _link("f5_vs", vs.name, "负载均衡")
-                # Pool成员
+        for (ip,) in rows:
+            if ip and ip.strip() not in ips:
+                ips.append(ip.strip())
+        if not ips:
+            drow = db.query(DomainInventory.ip_address).filter(
+                sa_func.lower(DomainInventory.domain_name) == domain,
+                DomainInventory.ip_address != "",
+            ).first()
+            if drow and drow[0]:
+                for ip in str(drow[0]).split(","):
+                    if ip.strip() and ip.strip() not in ips:
+                        ips.append(ip.strip())
+        return ips
+
+    # ── 2. 域名 → 公网IP → F5 VS → rules 域名→pool → 成员IP ──
+    member_ips = set()          # 正确链路解析出的内网成员 IP
+    direct_vm_ips = set()       # 无 F5 VS 时由公网 IP 直接匹配虚拟机
+
+    for domain in domains:
+        pub_ips = _get_public_ips(domain)
+
+        matched_vs = []
+        if pub_ips:
+            matched_vs = db.query(F5VirtualServer).filter(
+                F5VirtualServer.vs_ip.in_(pub_ips)
+            ).all()
+
+        # 若公网 IP 未匹配到 VS，则根据 ApplicationMap 的域名规则映射兜底
+        if not matched_vs:
+            app_fallback = db.query(F5ApplicationMap).filter(
+                sa_func.lower(F5ApplicationMap.domain_name) == domain,
+                F5ApplicationMap.source == "irule",
+            ).all()
+            if app_fallback:
+                for am in app_fallback:
+                    if am.vs_name:
+                        _link_f5_vs(am.vs_name)
+                    if am.member_ip:
+                        _link_f5_member(am.pool_name or "", am.member_ip, am.member_port)
+                        member_ips.add(am.member_ip)
+                continue
+            # 无 F5 介入：公网 IP 直接指向虚拟机
+            for ip in pub_ips:
+                direct_vm_ips.add(ip)
+            continue
+
+        for vs in matched_vs:
+            _link_f5_vs(vs.name)
+            # 查询该域名在该 VS 对应的 iRule 规则映射（域名 → Pool）
+            vs_app_rows = db.query(F5ApplicationMap).filter(
+                sa_func.lower(F5ApplicationMap.domain_name) == domain,
+                F5ApplicationMap.f5_device_id == vs.f5_device_id,
+                F5ApplicationMap.source == "irule",
+            ).all()
+            vs_app_rows = [
+                am for am in vs_app_rows
+                if (am.vs_name and am.vs_name == vs.name)
+                or (am.vs_ip == vs.vs_ip and (am.vs_port == vs.vs_port))
+            ]
+
+            if vs_app_rows:
+                # 规则匹配到域名：只取规则中该域名对应 Pool 的成员（不使用 VS 默认 Pool）
+                for am in vs_app_rows:
+                    if am.member_ip:
+                        _link_f5_member(am.pool_name or "", am.member_ip, am.member_port)
+                        member_ips.add(am.member_ip)
+                continue
+
+            # 无该域名的规则映射：按 F5 语义回退到 VS 直接绑定的默认 Pool
+            if vs.pool_name:
                 for m in db.query(F5PoolMember).filter(
                     F5PoolMember.f5_device_id == vs.f5_device_id,
                     F5PoolMember.pool_name == vs.pool_name,
                     F5PoolMember.member_ip != "",
                 ).all():
-                    mk = f"{vs.pool_name}:{m.member_ip}:{m.member_port or ''}"
-                    _link("f5_member", mk, "负载均衡")
-                    all_member_ips.add(m.member_ip)
+                    _link_f5_member(vs.pool_name, m.member_ip, m.member_port)
+                    member_ips.add(m.member_ip)
 
-    # ── 3b. 域名IP → VM (直接匹配 + 交换机MAC兜底) ──
+    # ── 3. 内网成员 IP / 直连公网 IP → 虚拟机 ──
     def _find_vms_by_ip(ip: str) -> set[str]:
         found = set()
         for vm in db.query(VMInventory).filter(VMInventory.ip_address.contains(ip)).all():
@@ -1000,57 +1064,41 @@ def auto_link_assets(
         return found
 
     vm_names_found = set()
-    for domain in domains:
-        zdns_ips = db.query(ZDNSDomainMap.ip_address).filter(
-            ZDNSDomainMap.domain_name == domain, ZDNSDomainMap.ip_address != "",
-        ).distinct().all()
-        for (ip,) in zdns_ips:
-            for vm_name in _find_vms_by_ip(ip):
-                if vm_name not in vm_names_found:
-                    vm = db.query(VMInventory).filter(VMInventory.vm_name == vm_name).first()
-                    _link("vm", vm_name, "", vm.remark if vm else "")
-                    vm_names_found.add(vm_name)
 
-            # 成员IP也走同样的双路匹配
-            for vm_name in _find_vms_by_ip(ip):
-                if vm_name not in vm_names_found:
-                    vm = db.query(VMInventory).filter(VMInventory.vm_name == vm_name).first()
-                    _link("vm", vm_name, "", vm.remark if vm else "")
-                    vm_names_found.add(vm_name)
-
-    # ── 4. 成员IP → 虚拟机（使用 _find_vms_by_ip 双路匹配含ScanResult兜底）─
-    for ip in all_member_ips:
+    def _link_vm_by_ip(ip: str):
         for vm_name in _find_vms_by_ip(ip):
-            if vm_name not in vm_names_found:
-                vm = db.query(VMInventory).filter(VMInventory.vm_name == vm_name).first()
-                _link("vm", vm_name, "", vm.remark if vm else "")
-                vm_names_found.add(vm_name)
+            if vm_name in vm_names_found:
+                continue
+            vm = db.query(VMInventory).filter(VMInventory.vm_name == vm_name).first()
+            _link("vm", vm_name, "", vm.remark if vm else "")
+            vm_names_found.add(vm_name)
 
-    # ── 5. VM → 备份 + IP收集 → 椒图 ──
-    all_ips_for_qax = set(all_member_ips)
+    for ip in member_ips:
+        _link_vm_by_ip(ip)
+    for ip in direct_vm_ips:
+        _link_vm_by_ip(ip)
+
+    # ── 4. VM → 备份 + IP收集 → 椒图 ──
+    all_ips_for_qax = set(member_ips) | set(direct_vm_ips)
     for vm_name in vm_names_found:
         vm = db.query(VMInventory).filter(VMInventory.vm_name == vm_name).first()
         if vm:
-            # 备份
-            for b in db.query(DingJiaBackupRecord).filter(
-                DingJiaBackupRecord.vm_name == vm_name
-            ).all():
+            if db.query(DingJiaBackupRecord).filter(DingJiaBackupRecord.vm_name == vm_name).first():
                 _link("backup", vm_name, "备份")
-            # VM的IP也加入椒图匹配
             if vm.ip_address:
                 for ip in vm.ip_address.split(","):
                     ip = ip.strip()
                     if ip:
                         all_ips_for_qax.add(ip)
 
-    # ── 6. IP → 椒图 ──
+    # ── 5. IP → 椒图 ──
     for ip in all_ips_for_qax:
         for q in db.query(QianXinServer).filter(
             (QianXinServer.ipv4 == ip) | (QianXinServer.intranet_ip == ip)
         ).all():
             _link("qax", f"{q.machine_name or q.ipv4 or ''}@@{ip}", "安全")
 
-    # ── 7. 已绑定VM补充（无成员IP兜底）─
+    # ── 6. 已绑定VM补充（无成员IP兜底）─
     for l in db.query(SystemAssetLink).filter(
         SystemAssetLink.info_system_id == system_id,
         SystemAssetLink.asset_type == "vm",
@@ -1058,12 +1106,8 @@ def auto_link_assets(
         vm_name = l.asset_key
         vm = db.query(VMInventory).filter(VMInventory.vm_name == vm_name).first()
         if vm:
-            # 备份
-            for b in db.query(DingJiaBackupRecord).filter(
-                DingJiaBackupRecord.vm_name == vm_name
-            ).all():
+            if db.query(DingJiaBackupRecord).filter(DingJiaBackupRecord.vm_name == vm_name).first():
                 _link("backup", vm_name, "备份")
-            # 椒图
             if vm.ip_address:
                 for ip in vm.ip_address.split(","):
                     ip = ip.strip()
@@ -1073,8 +1117,22 @@ def auto_link_assets(
                         ).all():
                             _link("qax", f"{q.machine_name or q.ipv4 or ''}@@{ip}", "安全")
 
+    # ── 7. 清理旧的错误 F5 关联（不在本次准确链路结果中的 VS/成员）─
+    for l in list(existing_links):
+        if l.asset_type == "f5_vs":
+            if _norm_link_key("f5_vs", l.asset_key) not in desired_f5_vs:
+                db.delete(l)
+                removed += 1
+        elif l.asset_type == "f5_member":
+            if _norm_link_key("f5_member", l.asset_key) not in desired_f5_member:
+                db.delete(l)
+                removed += 1
+
     db.commit()
-    return {"added": added, "message": f"自动关联完成，新增 {added} 个资产"}
+    msg = f"自动关联完成，新增 {added} 个资产"
+    if removed:
+        msg += f"，移除 {removed} 个不准确关联"
+    return {"added": added, "removed": removed, "message": msg}
 
 
 @router.get("/vm-folders")

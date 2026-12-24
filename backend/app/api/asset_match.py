@@ -20,7 +20,7 @@ def _run_match_owner():
     """后台线程执行匹配负责人。"""
     db = SessionLocal()
     try:
-        from app.utils.security import hash_password
+        from app.utils.security import hash_password, generate_random_password
         from app.services.external_api_service import fetch_staff
         _task_status["owner"] = {"running": True, "message": "正在查询外部API..."}
 
@@ -131,7 +131,7 @@ def _run_match_owner():
                         db.execute(text(
                             "INSERT INTO users (username,password_hash,role,name,gh,gender,email,phone,mobile,department_id,user_type,is_active) "
                             "VALUES (:u,:p,'user',:n,:g,:g2,:e,:ph,:m,:d,'internal',1)"
-                        ), {"u": gh, "p": hash_password(gh), "n": xm, "g": gh, "g2": gender, "e": email if email else None, "ph": phone if phone else None, "m": mobile if mobile else None, "d": v.department_id})
+                        ), {"u": gh, "p": hash_password(generate_random_password()), "n": xm, "g": gh, "g2": gender, "e": email if email else None, "ph": phone if phone else None, "m": mobile if mobile else None, "d": v.department_id})
                         db.commit()
                         uid = db.execute(text("SELECT id FROM users WHERE gh=:g"), {"g": gh}).fetchone().id
                     db.execute(text(

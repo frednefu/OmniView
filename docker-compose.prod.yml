@@ -19,8 +19,10 @@ x-worker-base: &worker-base
       condition: service_healthy
   volumes:
     - ./switchReader:/app/switchReader:ro
+  security_opt:
+    - no-new-privileges:true
   networks:
-    - omniview
+    - internal
 
 x-worker-env: &worker-env
   DATABASE_URL: ${DATABASE_URL}
@@ -50,7 +52,7 @@ services:
       timeout: 5s
       retries: 20
     networks:
-      - omniview
+      - internal
 
   redis:
     image: redis:alpine
@@ -65,7 +67,7 @@ services:
       timeout: 5s
       retries: 10
     networks:
-      - omniview
+      - internal
 
   backend:
     build:
@@ -103,8 +105,11 @@ services:
       timeout: 5s
       retries: 12
       start_period: 30s
+    security_opt:
+      - no-new-privileges:true
     networks:
-      - omniview
+      - edge
+      - internal
 
   # ── Worker 节点：每个能力至少 1 个独立 Worker，耗时能力多实例 ──
 
@@ -246,12 +251,19 @@ services:
         condition: service_healthy
     ports:
       - "${FRONTEND_HOST_PORT:-5173}:5173"
+    security_opt:
+      - no-new-privileges:true
     networks:
-      - omniview
+      - edge
 
+# 网络隔离：
+# - edge 仅包含 frontend 与 backend，frontend 无法解析/访问 mysql、redis、worker
+# - internal 包含 backend、workers、mysql、redis，数据库与缓存不对宿主机暴露端口
 networks:
-  omniview:
-    name: omniview-network
+  edge:
+    name: omniview-edge
+  internal:
+    name: omniview-internal
 
 volumes:
   mysql_data:

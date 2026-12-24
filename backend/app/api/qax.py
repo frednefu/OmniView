@@ -17,13 +17,18 @@ from app.services.scheduler_service import refresh_qax_job
 
 router = APIRouter(prefix="/qax", tags=["QAX"])
 
+def _is_admin_user(user) -> bool:
+    role = getattr(user, "role", "")
+    return (role.value if hasattr(role, "value") else role) == "admin"
+
+
 
 # ─── 静态路由（必须在 /{id} 之前） ───
 
 @router.post("/test", response_model=QAXTestResponse)
 async def test_connection(
     body: QAXTestRequest,
-    current_user=Depends(get_current_user),
+    _=Depends(require_admin),
 ):
     result = await test_qax_connection(body.host, body.uuid, body.secret)
     return result
@@ -92,7 +97,7 @@ def list_devices(
     result = []
     for dev in items:
         d = QianXinDeviceOut.model_validate(dev).model_dump()
-        d["secret"] = dev.secret or ""
+        d["secret"] = (dev.secret or "") if _is_admin_user(current_user) else ""
         result.append(d)
     return PaginatedResponse(
         items=result,
@@ -132,7 +137,7 @@ def get_device(
     if not dev:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="椒图设备不存在")
     data = QianXinDeviceOut.model_validate(dev).model_dump()
-    data["secret"] = dev.secret or ""
+    data["secret"] = (dev.secret or "") if _is_admin_user(current_user) else ""
     return data
 
 

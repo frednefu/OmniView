@@ -283,19 +283,12 @@ async def operation_log_middleware(request: Request, call_next):
     response = await call_next(request)
     duration = int((time.time() - start) * 1000)
 
-    # 捕获响应体 — JSONResponse 在构造时即将 body 存入 self.body
+    # 仅读取已在内存中的响应体（JSONResponse 等），绝不消费 StreamingResponse/FileResponse 的流，
+    # 避免大文件下载或导出被整体读入内存导致内存耗尽。
     response_body = b""
     try:
-        if hasattr(response, "body") and response.body:
-            response_body = response.body if isinstance(response.body, bytes) else response.body.encode()
-        elif hasattr(response, "body_iterator"):
-            # 回退：消费 body_iterator
-            chunks = []
-            async for chunk in response.body_iterator:
-                chunks.append(chunk)
-            response_body = b"".join(chunks)
-            response = Response(content=response_body, status_code=response.status_code,
-                              headers=dict(response.headers), media_type=getattr(response, "media_type", None))
+        if hasattr(response, "body") and isinstance(response.body, (bytes, bytearray)):
+            response_body = bytes(response.body)
     except Exception:
         pass
 

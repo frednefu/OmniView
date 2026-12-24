@@ -9,7 +9,7 @@ from app.models.user import User
 from app.models.department import Department
 from app.models.staff_info import StaffInfo
 from app.schemas.user import UserCreate, UserUpdate, UserOut, PasswordChange
-from app.utils.security import hash_password
+from app.utils.security import hash_password, generate_random_password
 from app.api.deps import require_admin, require_admin_or_dept
 
 router = APIRouter(prefix="/users", tags=["用户管理"])
@@ -88,7 +88,8 @@ def create_user(body: UserCreate, db: Session = Depends(get_db), admin=Depends(r
                 mobile = staff.yddh
             if not name:
                 name = staff.xm
-    password = body.password or (body.gh or body.username)
+    # 未填写密码时生成高强度随机密码，禁止使用工号/用户名作为默认密码
+    password = body.password or generate_random_password()
     if email and db.query(User).filter(User.email == email).first():
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="邮箱已存在")
     user = User(

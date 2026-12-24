@@ -19,9 +19,10 @@ def get_task_overview(
     is_admin = current_user.role == UserRole.admin
     is_dept_admin = current_user.role == UserRole.dept_admin
     uid = current_user.id
-    # 用于 SQL 字面量拼接前转义（防 SQL 注入）
-    gh = (current_user.gh or "").replace("\\", "\\\\").replace("'", "''")
+    # 工号通过绑定参数传入，避免拼接 SQL 字符串
+    gh = current_user.gh or ""
     did = current_user.department_id
+    gh_params = {"gh": gh}
 
     result = {}
     dept_ids = None
@@ -55,8 +56,8 @@ def get_task_overview(
         vm_join = "JOIN asset_inventory a ON a.vm_name=v.vm_name"
         vm_where = f"a.owner_user_id={uid}"
         domain_where = f"owner_user_id={uid}"
-        is_where = f"manager_gh='{gh}'"
-        sc_where = f"s2.manager_gh='{gh}'"
+        is_where = "manager_gh=:gh"
+        sc_where = "s2.manager_gh=:gh"
 
     def _w(cond):
         """Wrap condition into WHERE clause."""
@@ -246,8 +247,11 @@ def get_task_overview(
         result["members"] = members
 
     # ═══════════ VM 统计 ═══════════
-    def _exec_one(sql):
-        return db.execute(text(sql)).fetchone()
+    def _exec_one(sql, qp=None):
+        if qp:
+            # 仅传入 SQL 中实际引用的绑定参数
+            qp = {k: v for k, v in qp.items() if f":{k}" in sql}
+        return (db.execute(text(sql), qp) if qp else db.execute(text(sql))).fetchone()
 
     vm_power = _exec_one(f"""
         SELECT COALESCE(SUM(CASE WHEN v.power_state='poweredOn' THEN 1 ELSE 0 END),0),
@@ -351,7 +355,7 @@ def get_task_overview(
                COALESCE(SUM(CASE WHEN manager_gh IS NULL OR manager_gh = '' THEN 1 ELSE 0 END),0)
         FROM info_systems s
         {_w(is_where)}
-    """)
+    """, gh_params)
     result["is"] = {"total": iss[0] or 0, "claimed": iss[1] or 0, "unclaimed": iss[2] or 0}
 
     # ═══════════ IS 数据完整性 ═══════════
@@ -367,7 +371,7 @@ def get_task_overview(
             COALESCE(SUM(CASE WHEN vendor_name IS NOT NULL AND vendor_name != '' THEN 1 ELSE 0 END),0)
         FROM info_systems s
         {_w(is_where)}
-    """)
+    """, gh_params)
     total_is = isc[0] or 1
     result["is_completeness"] = {
         "system_name": pct(isc[1], total_is), "system_type": pct(isc[2], total_is),
@@ -397,7 +401,7 @@ def get_task_overview(
         {sc_join}
         {_w(sc_where)}
     """
-    scc = _exec_one(sc_sql)
+    scc = _exec_one(sc_sql, gh_params)
     total_sc = scc[0] or 1
     result["sc_completeness"] = {
         "company_name": {"label": "单位名称", "pct": pct(scc[1], total_sc)},

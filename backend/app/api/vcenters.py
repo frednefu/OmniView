@@ -21,6 +21,11 @@ from app.utils.export import export_to_excel
 
 router = APIRouter(prefix="/vcenters", tags=["vCenter"])
 
+def _is_admin_user(user) -> bool:
+    role = getattr(user, "role", "")
+    return (role.value if hasattr(role, "value") else role) == "admin"
+
+
 
 import re
 from sqlalchemy.sql.elements import ColumnElement
@@ -147,7 +152,7 @@ def export_all_vms(
 @router.post("/test", response_model=VCenterTestResponse)
 async def test_connection(
     body: VCenterTestRequest,
-    current_user=Depends(get_current_user),
+    _=Depends(require_admin),
 ):
     result = await test_vcenter_connection(body.host, body.username, body.password, body.port)
     return result
@@ -213,7 +218,8 @@ def list_vcenters(
     result = []
     for vc in items:
         d = VCenterOut.model_validate(vc).model_dump()
-        d["password"] = vc.password or ""
+        # 仅管理员可查看设备密码，普通用户一律脱敏
+        d["password"] = (vc.password or "") if _is_admin_user(current_user) else ""
         result.append(d)
     return PaginatedResponse(
         items=result,
@@ -253,7 +259,7 @@ def get_vcenter(
     if not vc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="vCenter 不存在")
     data = VCenterOut.model_validate(vc).model_dump()
-    data["password"] = vc.password or ""
+    data["password"] = (vc.password or "") if _is_admin_user(current_user) else ""
     return data
 
 

@@ -1,16 +1,16 @@
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, Field
 from typing import Optional
 from datetime import datetime
 
 
 class UserLogin(BaseModel):
-    username: str
-    password: str
+    username: str = Field(..., min_length=1, max_length=128)
+    password: str = Field(..., min_length=1, max_length=128)
 
 
 class UserCreate(BaseModel):
     username: str
-    password: Optional[str] = None
+    password: Optional[str] = Field(None, min_length=8, max_length=128)
     email: Optional[str] = None
     role: str = "user"
     gh: Optional[str] = None
@@ -56,8 +56,8 @@ class ProfileUpdate(BaseModel):
 
 
 class PasswordChange(BaseModel):
-    old_password: str
-    new_password: str
+    old_password: str = Field(..., max_length=128)
+    new_password: str = Field(..., min_length=8, max_length=128)
 
 
 class UserOut(BaseModel):

@@ -277,6 +277,15 @@ async function selectSystem(s) {
   } catch {} finally { loadingAssets.value = false }
 }
 
+// 关联/解除关联等操作后：刷新左侧信息系统列表（含资产数）并保持当前选中系统
+async function refreshSystemsAndReselect() {
+  const sid = selectedSystem.value?.id
+  await fetchSystems()
+  const target = sysList.value.find(s => s.id === sid)
+  if (target) await selectSystem(target)
+  else selectedSystem.value = null
+}
+
 const autoLinking = ref(false)
 async function autoLink() {
   if (!selectedSystem.value) return
@@ -284,7 +293,7 @@ async function autoLink() {
   try {
     const { data } = await api.post(`/monitor/systems/${selectedSystem.value.id}/auto-link`)
     ElMessage.success(data.message)
-    selectSystem(selectedSystem.value)
+    await refreshSystemsAndReselect()
   } catch {} finally { autoLinking.value = false }
 }
 async function searchAssets() {
@@ -356,7 +365,7 @@ async function doLink() {
     if (data.skipped > 0 && data.added === 0) ElMessage.warning(data.message)
     else ElMessage.success(data.message)
     showAddDialog.value = false
-    await selectSystem(selectedSystem.value)
+    await refreshSystemsAndReselect()
   } catch (e) {
     ElMessage.error(e.response?.data?.detail || '关联失败')
   } finally {
@@ -372,7 +381,7 @@ async function clearAll() {
   try {
     await api.delete(`/monitor/systems/${selectedSystem.value.id}/assets`)
     ElMessage.success('已全部清除')
-    selectSystem(selectedSystem.value)
+    await refreshSystemsAndReselect()
   } catch {}
 }
 
@@ -381,7 +390,7 @@ async function unlink(row) {
   try {
     await api.delete(`/monitor/assets/${row.id}`)
     ElMessage.success('已移除')
-    selectSystem(selectedSystem.value)
+    await refreshSystemsAndReselect()
   } catch {}
 }
 
@@ -405,7 +414,7 @@ async function doEdit() {
     })
     ElMessage.success('已更新')
     showEditDialog.value = false
-    selectSystem(selectedSystem.value)
+    await refreshSystemsAndReselect()
   } catch {}
 }
 

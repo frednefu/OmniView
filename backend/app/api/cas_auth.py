@@ -1,5 +1,5 @@
 """CAS 统一身份认证路由。"""
-from urllib.parse import urlencode
+from urllib.parse import urlencode, quote
 
 from fastapi import APIRouter, Query, Depends, HTTPException, status
 from fastapi.responses import RedirectResponse
@@ -15,9 +15,9 @@ router = APIRouter(prefix="/auth/cas", tags=["CAS 认证"])
 
 
 @router.get("/login")
-def cas_login(service: str = Query(None)):
-    """重定向到 CAS 服务器登录页面。"""
-    url = cas_service.get_login_url(service)
+def cas_login():
+    """重定向到 CAS 服务器登录页面（service 固定为系统配置，防止开放重定向/票据劫持）。"""
+    url = cas_service.get_login_url()
     return RedirectResponse(url=url)
 
 
@@ -37,18 +37,16 @@ def cas_callback(
     if not cas_username:
         return RedirectResponse(url=f"{frontend_url}/login?error=cas_failed")
 
-    # 查找用户：先按 username 匹配，再按工号 gh 匹配
+    # 查找用户：仅按 username 或工号 gh 精确匹配，禁止按姓名匹配（避免重名账号被冒用）
     user = db.query(User).filter(User.username == cas_username).first()
     if not user:
         user = db.query(User).filter(User.gh == cas_username).first()
-    if not user:
-        # 尝试通过 name 匹配（有些 CAS 返回姓名）
-        user = db.query(User).filter(User.name == cas_username).first()
 
+    safe_user = quote(cas_username or "", safe="")
     if not user:
-        return RedirectResponse(url=f"{frontend_url}/login?error=cas_unauthorized&user={cas_username}")
+        return RedirectResponse(url=f"{frontend_url}/login?error=cas_unauthorized&user={safe_user}")
     if not user.is_active:
-        return RedirectResponse(url=f"{frontend_url}/login?error=cas_disabled&user={cas_username}")
+        return RedirectResponse(url=f"{frontend_url}/login?error=cas_disabled&user={safe_user}")
 
     # 签发 JWT
     token = create_access_token(data={"sub": str(user.id)})
@@ -56,7 +54,7 @@ def cas_callback(
 
 
 @router.get("/logout")
-def cas_logout(redirect: str = Query(None)):
-    """重定向到 CAS 服务器登出页面。"""
-    url = cas_service.get_logout_url(redirect)
+def cas_logout():
+    """重定向到 CAS 服务器登出页面（不接收任意外部跳转地址）。"""
+    url = cas_service.get_logout_url()
     return RedirectResponse(url=url)

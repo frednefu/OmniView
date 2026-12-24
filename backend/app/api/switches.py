@@ -15,6 +15,7 @@ from app.schemas.switch import (
 )
 from app.schemas.scan import ScanLogOut, PaginatedResponse
 from app.api.deps import get_current_user, require_admin
+from app.utils.upload_safety import MAX_IMPORT_BYTES, read_upload_limited
 from app.services.scanner_service import trigger_scan, test_snmp_connection
 from app.services.scheduler_service import refresh_job
 
@@ -94,7 +95,7 @@ async def import_switches(
     if not file.filename.endswith(('.xlsx', '.xls', '.csv')):
         raise HTTPException(status_code=400, detail="仅支持 .xlsx / .xls / .csv 格式")
 
-    content = await file.read()
+    content = read_upload_limited(file, MAX_IMPORT_BYTES, "导入文件不能超过 10 MB")
     rows = []
 
     if file.filename.endswith('.csv'):
@@ -278,7 +279,7 @@ def delete_all_switches(
 @router.post("/test", response_model=SwitchTestResponse)
 async def test_switch_connection(
     body: SwitchTestRequest,
-    current_user=Depends(get_current_user),
+    _=Depends(require_admin),
 ):
     result = await test_snmp_connection(body.ip_address, body.community)
     return result

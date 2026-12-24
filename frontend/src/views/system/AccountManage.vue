@@ -183,7 +183,7 @@
         </el-form-item>
         <el-form-item v-if="!isEdit" label="密码">
           <div style="display:flex;gap:8px;width:100%">
-            <el-input v-model="form.password" type="password" placeholder="留空则默认使用工号" show-password style="flex:1" />
+            <el-input v-model="form.password" type="password" placeholder="至少 8 位；留空则随机生成，需管理员重置密码" show-password style="flex:1" />
             <el-button @click="generatePassword">生成</el-button>
           </div>
         </el-form-item>
@@ -608,8 +608,8 @@ function openResetPassword(row) {
 }
 
 async function handleResetPassword() {
-  if (!passwordForm.new_password || passwordForm.new_password.length < 6) {
-    ElMessage.warning('新密码至少 6 位')
+  if (!passwordForm.new_password || passwordForm.new_password.length < 8) {
+    ElMessage.warning('新密码至少 8 位')
     return
   }
   resetting.value = true

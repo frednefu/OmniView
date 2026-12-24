@@ -294,7 +294,7 @@ function resolveAddress(raw) {
 async function loadData(pwd = '') {
   loading.value = true
   try {
-    const r = await api.get(`/shared-links/shared/${token}`, { params: { password: pwd } })
+    const r = await api.get(`/shared-links/shared/${token}`, { headers: pwd ? { 'X-Share-Password': pwd } : {} })
     info.value = { title: r.data.title, has_password: r.data.has_password, target_type: r.data.target_type }
     targetType.value = r.data.target_type || ''
     needPassword.value = false; verified.value = true
@@ -334,9 +334,9 @@ async function handleSave() {
       form.data_storage = dataStorageArr.value.join(',')
       form.db_type = dbTypeArr.value.join(',')
     }
-    const params = {}
-    if (info.value.has_password || password.value) params.password = password.value
-    await api.post(`/shared-links/shared/${token}`, form, { params })
+    const headers = {}
+    if (info.value.has_password || password.value) headers['X-Share-Password'] = password.value
+    await api.post(`/shared-links/shared/${token}`, form, { headers })
     saved.value = true
     ElMessage.success('保存成功')
   } catch (e) { ElMessage.error(e.response?.data?.detail || '保存失败') }

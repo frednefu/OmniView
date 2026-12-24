@@ -236,7 +236,7 @@ const validateConfirm = (_rule, value, callback) => {
 }
 const pwdRules = {
   old_password: [{ required: true, message: '请输入原密码', trigger: 'blur' }],
-  new_password: [{ required: true, message: '请输入新密码', trigger: 'blur' }],
+  new_password: [{ required: true, message: '请输入新密码', trigger: 'blur' }, { min: 8, message: '新密码至少 8 位', trigger: 'blur' }],
   confirm_password: [
     { required: true, message: '请确认新密码', trigger: 'blur' },
     { validator: validateConfirm, trigger: 'blur' },

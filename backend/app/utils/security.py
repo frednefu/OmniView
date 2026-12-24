@@ -1,3 +1,4 @@
+import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -11,6 +12,11 @@ pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 def hash_password(password: str) -> str:
     return pwd_context.hash(password)
+
+
+def generate_random_password(nbytes: int = 18) -> str:
+    """生成不可预测的随机初始密码（用于自动创建的账号，需通过管理员重置或 CAS 登录）。"""
+    return secrets.token_urlsafe(nbytes)
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:

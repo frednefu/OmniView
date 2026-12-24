@@ -521,6 +521,22 @@ def test_ftp_connection(host: str, port: int, user: str, password: str) -> dict:
         return {"success": False, "message": f"FTP 连接失败：{e}"}
 
 
+def _safe_extract_archive(tar: tarfile.TarFile, dest_dir: str) -> None:
+    """安全解压：拒绝绝对路径、../ 路径穿越、符号链接与设备文件。"""
+    dest = os.path.realpath(dest_dir)
+    for member in tar.getmembers():
+        name = (member.name or "").replace("\\", "/")
+        if member.issym() or member.islnk() or member.isdev() or member.isfifo():
+            raise ValueError(f"压缩包包含不安全的链接/设备条目：{member.name}")
+        target = os.path.realpath(os.path.join(dest, name))
+        try:
+            if os.path.commonpath([dest, target]) != dest:
+                raise ValueError(f"压缩包包含非法路径：{member.name}")
+        except ValueError:
+            raise ValueError(f"压缩包包含非法路径：{member.name}")
+    tar.extractall(dest)
+
+
 def verify_backup(history_id: int, local_path: str = None) -> dict:
     """验证备份文件完整性（只读，不影响生产环境）。返回详细验证日志。
 
@@ -573,7 +589,7 @@ def verify_backup(history_id: int, local_path: str = None) -> dict:
                     log.write(f"压缩包包含 {len(members)} 个条目：")
                     for m in members:
                         log.write(f"  - {m.name} ({m.size:,} 字节{' [目录]' if m.isdir() else ''})")
-                    tar.extractall(tmp_dir)
+                    _safe_extract_archive(tar, tmp_dir)
                 log.write("解压完成")
             except Exception as e:
                 log.write(f"解压失败：{e}")

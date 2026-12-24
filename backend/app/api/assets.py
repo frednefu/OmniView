@@ -844,9 +844,12 @@ def _enrich_vms(db: Session, vm_rows: list) -> list[dict]:
     ip_list = list(vm_ips)
     for i in range(0, len(ip_list), 30):
         batch = ip_list[i:i + 30]
-        quoted = ",".join(["'" + ip.replace("\\", "\\\\").replace("'", "''") + "'" for ip in batch])
         try:
-            rows = db.execute(text(f"SELECT ipv4, os_name FROM qax_servers WHERE ipv4 IN ({quoted})")).fetchall()
+            rows = db.execute(
+                text("SELECT ipv4, os_name FROM qax_servers WHERE ipv4 IN :ips")
+                .bindparams(bindparam("ips", expanding=True)),
+                {"ips": batch},
+            ).fetchall()
             for qr in rows:
                 if qr.os_name and qr.ipv4:
                     qax_os[qr.ipv4.strip()] = qr.os_name

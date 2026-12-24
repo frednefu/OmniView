@@ -230,11 +230,12 @@ def _get_ftp_job(history, db):
 
 
 def _ftp_file_name(history) -> str:
-    """从历史记录中提取 FTP 远程文件名。"""
-    name = history.file_name
-    if name:
-        return name
-    return os.path.basename(history.file_path or "backup.tar.gz")
+    """从历史记录中提取 FTP 远程文件名（仅保留文件名，拒绝路径与控制字符）。"""
+    raw = history.file_name or os.path.basename(history.file_path or "backup.tar.gz")
+    name = os.path.basename(str(raw).replace("\\", "/")).strip()
+    if not name or name in (".", "..") or "\r" in name or "\n" in name:
+        raise HTTPException(400, "备份文件名无效")
+    return name
 
 
 def _ftp_download_to_local(history, db, log_func=None) -> str:
@@ -243,7 +244,7 @@ def _ftp_download_to_local(history, db, log_func=None) -> str:
 
     job = _get_ftp_job(history, db)
     remote_file = _ftp_file_name(history)
-    tmp_path = os.path.join(tempfile.gettempdir(), f"ftp_verify_{history.id}_{remote_file}")
+    tmp_path = os.path.join(tempfile.gettempdir(), f"ftp_verify_{history.id}_{os.path.basename(remote_file)}")
 
     import ftplib
     ftp = ftplib.FTP()

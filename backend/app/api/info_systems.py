@@ -1,18 +1,22 @@
 """信息系统管理 API — CRUD + 导入导出。"""
-import io, uuid, time
+import io, os, uuid, time, re, ipaddress
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile
 from fastapi.responses import StreamingResponse, FileResponse
 from sqlalchemy.orm import Session
-from sqlalchemy import text
+from sqlalchemy import text, func
+from pydantic import BaseModel
+import httpx
 import openpyxl
 
 from app.database import get_db
 from app.models.info_system import InfoSystem, DjDjRecord, IcpRecord, SupplyChain
 from app.models.user import User
 from app.models.department import Department
-from app.utils.security import hash_password
+from app.models.zdns import ZDNSDomainMap
+from app.utils.security import hash_password, generate_random_password
 from app.api.deps import get_current_user, require_admin, require_admin_or_dept
+from app.utils.upload_safety import MAX_IMAGE_BYTES, MAX_IMPORT_BYTES, read_upload_limited, validate_image_upload
 
 router = APIRouter(prefix="/info-systems", tags=["信息系统"])
 
@@ -185,7 +189,7 @@ def register_staff(body: dict, db: Session = Depends(get_db), current_user: User
             username = f"{s_gh}_{int(time.time() % 1000)}"
         new_user = User(
             username=username,
-            password_hash=hash_password("Abcd1234!"),
+            password_hash=hash_password(generate_random_password()),
             name=s_name,
             gh=s_gh,
             gender=s_gender,
@@ -254,6 +258,119 @@ def register_staff(body: dict, db: Session = Depends(get_db), current_user: User
 
 _IS_SORTABLE = {"system_name","system_type","sub_type","ip_address","domain","entry_url",
     "manager_name","owner_name","fill_type","url_status","remark","belong_dept_name"}
+
+_DOMAIN_TOKEN_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
+
+
+def _clean_domain_tokens(raw: str) -> list:
+    """拆分并规范化域名（去协议/路径/端口/末尾点，转小写）。"""
+    out = []
+    for tok in re.split(r"[,;，；\s]+", raw or ""):
+        d = (tok or "").strip().lower()
+        for p in ("https://", "http://"):
+            if d.startswith(p):
+                d = d[len(p):]
+        d = d.split("/")[0].split(":")[0].strip().strip(".")
+        if d and d not in out:
+            out.append(d)
+    return out
+
+
+def _is_valid_check_host(domain: str) -> bool:
+    """仅允许标准域名（拒绝 IP 字面量、localhost 等，降低 SSRF 风险）。"""
+    if not domain or domain == "localhost" or not _DOMAIN_TOKEN_RE.match(domain):
+        return False
+    try:
+        ipaddress.ip_address(domain)
+        return False
+    except ValueError:
+        pass
+    # 拒绝纯数字顶级域（如 169.254.169.254）
+    tld = domain.rsplit(".", 1)[-1]
+    if tld.isdigit():
+        return False
+    return True
+
+
+@router.get("/zdns-lookup")
+def lookup_domain_zdns(
+    domain: str = Query(..., min_length=1, max_length=512),
+    db: Session = Depends(get_db),
+    user=Depends(get_current_user),
+):
+    """根据域名查询 ZDNS 解析记录，返回 IPv4/IPv6 地址（IPv4 在前，逗号分隔）。"""
+    tokens = _clean_domain_tokens(domain)
+    ipv4, ipv6 = [], []
+
+    def _add_ip(ip: str):
+        ip = (ip or "").strip()
+        if not ip:
+            return
+        try:
+            addr = ipaddress.ip_address(ip)
+        except ValueError:
+            return
+        target = ipv4 if addr.version == 4 else ipv6
+        if ip not in target:
+            target.append(ip)
+
+    for d in tokens:
+        rows = db.query(ZDNSDomainMap.record_type, ZDNSDomainMap.ip_address).filter(
+            func.lower(ZDNSDomainMap.domain_name) == d,
+            ZDNSDomainMap.record_type.in_(["A", "AAAA"]),
+        ).all()
+        for rtype, ip in rows:
+            _add_ip(ip)
+
+    all_ips = ipv4 + ipv6
+    return {
+        "domain": ",".join(tokens),
+        "ipv4": ipv4,
+        "ipv6": ipv6,
+        "ip_address": ",".join(all_ips),
+        "found": bool(all_ips),
+    }
+
+
+class DomainCheckBody(BaseModel):
+    domain: str = ""
+
+
+@router.post("/domain-check")
+def check_domain_access(
+    body: DomainCheckBody,
+    user=Depends(get_current_user),
+):
+    """检测域名入口地址可访问性：先尝试 https://域名，失败再尝试 http://域名。"""
+    tokens = _clean_domain_tokens(body.domain)
+    if not tokens:
+        raise HTTPException(400, "请输入域名")
+    d = tokens[0]
+    if not _is_valid_check_host(d):
+        return {"ok": False, "url": f"https://{d}", "message": "域名格式不合法，请手动输入入口地址"}
+
+    last_err = ""
+    for scheme in ("https", "http"):
+        url = f"{scheme}://{d}"
+        try:
+            timeout = httpx.Timeout(6.0, connect=4.0)
+            with httpx.Client(timeout=timeout, verify=False, follow_redirects=True) as client:
+                with client.stream("GET", url, headers={"User-Agent": "Mozilla/5.0 OmniView-URLCheck"}) as resp:
+                    status = resp.status_code
+                    final_url = str(resp.url)
+            if status < 500:
+                return {
+                    "ok": True, "url": url, "final_url": final_url, "status_code": status,
+                    "message": f"{url} 可访问（HTTP {status}）",
+                }
+            last_err = f"HTTP {status}"
+        except Exception as e:
+            last_err = str(e)
+    msg = "https:// 与 http:// 均无法访问"
+    if last_err:
+        msg += f"（{last_err[:120]}）"
+    return {"ok": False, "url": f"https://{d}", "message": msg}
+
 
 @router.get("")
 def list_systems(page: int = Query(1, ge=1), size: int = Query(20, ge=1, le=100),
@@ -466,6 +583,24 @@ def _ensure_supply_chain(db, vendor_name: str, created_by: int = None):
             db.rollback()
 
 _READONLY_COLS = {"id", "created_at", "updated_at"}
+# 等保/ICP/供应链记录不允许通过请求体篡改归属、认领状态和图片路径
+_RECORD_READONLY_COLS = {"id", "created_at", "updated_at", "created_by", "claimed_by", "claimed_at"}
+_DJDJ_READONLY_COLS = _RECORD_READONLY_COLS | {"image_path"}
+
+UPLOAD_ROOT = os.path.realpath("uploads")
+
+
+def _safe_upload_path(rel_path: str):
+    """将相对路径解析到 uploads 目录内，阻止 ../ 等路径穿越。"""
+    if not rel_path or not isinstance(rel_path, str):
+        return None
+    candidate = os.path.realpath(os.path.join(UPLOAD_ROOT, rel_path))
+    try:
+        if os.path.commonpath([UPLOAD_ROOT, candidate]) != UPLOAD_ROOT:
+            return None
+    except ValueError:
+        return None
+    return candidate
 
 def _sanitize_body(data: dict, model_class=None) -> dict:
     """将非字符串列的空字符串转为 None，避免 MySQL 数据类型错误。
@@ -856,7 +991,8 @@ def import_excel(file: UploadFile, mode: str = Query("supplement"),
 
 
 def _do_import(file: UploadFile, mode: str, db: Session):
-    wb = openpyxl.load_workbook(io.BytesIO(file.file.read()))
+    data = read_upload_limited(file, MAX_IMPORT_BYTES, "导入文件不能超过 10 MB")
+    wb = openpyxl.load_workbook(io.BytesIO(data))
     ws = wb.active
 
     # 检测格式
@@ -995,7 +1131,7 @@ def _do_import(file: UploadFile, mode: str, db: Session):
                         gh=manager_gh,
                         name=manager_name,
                         user_type="internal",
-                        password_hash=hash_password("Abcd1234!"),
+                        password_hash=hash_password(generate_random_password()),
                         email=email,
                         phone=phone,
                         mobile=mobile,
@@ -1015,7 +1151,7 @@ def _do_import(file: UploadFile, mode: str, db: Session):
                             gh=manager_gh,
                             name=manager_name,
                             user_type="internal",
-                            password_hash=hash_password("Abcd1234!"),
+                            password_hash=hash_password(generate_random_password()),
                             phone=phone,
                             mobile=mobile,
                             gender=gender,
@@ -1215,12 +1351,16 @@ def export_excel(db: Session = Depends(get_db), _=Depends(require_admin)):
 # ── 等保记录 CRUD ──
 
 @router.get("/djdj/image/{rec_id}")
-def get_djdj_image(rec_id: int, db: Session = Depends(get_db)):
+def get_djdj_image(rec_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     rec = db.query(DjDjRecord).get(rec_id)
     if not rec or not rec.image_path:
         raise HTTPException(404, "无图片")
-    filepath = f"uploads/{rec.image_path}"
-    if not os.path.exists(filepath):
+    # 与列表可见范围保持一致：管理员、创建人、认领人或尚未被认领的记录
+    if (not _is_admin(current_user) and rec.created_by != current_user.id
+            and rec.claimed_by is not None and rec.claimed_by != current_user.id):
+        raise HTTPException(403, "无权查看该图片")
+    filepath = _safe_upload_path(rec.image_path)
+    if not filepath or not os.path.isfile(filepath):
         raise HTTPException(404, "文件不存在")
     return FileResponse(filepath)
 
@@ -1266,6 +1406,7 @@ def create_djdj(body: dict, db: Session = Depends(get_db), user=Depends(get_curr
         data["eval_org"] = data.pop("dept_name")
     elif "dept_name" in data:
         data.pop("dept_name")
+    data = {k: v for k, v in data.items() if k not in _DJDJ_READONLY_COLS}
     data["created_by"] = user.id
     rec = DjDjRecord(**{k: v for k, v in data.items() if hasattr(DjDjRecord, k)})
     db.add(rec); db.commit(); db.refresh(rec)
@@ -1284,7 +1425,7 @@ def update_djdj(rec_id: int, body: dict, db: Session = Depends(get_db), user=Dep
         data.pop("dept_name")
     try:
         for k, v in data.items():
-            if hasattr(rec, k) and k != "id" and k not in _READONLY_COLS:
+            if hasattr(rec, k) and k not in _DJDJ_READONLY_COLS:
                 setattr(rec, k, v)
         db.commit()
     except Exception as e:
@@ -1310,29 +1451,32 @@ def batch_delete_djdj(body: dict, db: Session = Depends(get_db), _=Depends(requi
     return {"message": f"已删除 {len(ids)} 条"}
 
 @router.post("/djdj/upload-image/{rec_id}")
-def upload_djdj_image(rec_id: int, file: UploadFile, db: Session = Depends(get_db), _=Depends(require_admin)):
+def upload_djdj_image(rec_id: int, file: UploadFile, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     rec = db.query(DjDjRecord).get(rec_id)
     if not rec: raise HTTPException(404, "不存在")
-    import os, shutil
-    upload_dir = "uploads/djdj"
+    if not _is_admin(current_user) and rec.created_by != current_user.id:
+        raise HTTPException(403, "只能为自己创建的数据上传图片")
+    data = read_upload_limited(file, MAX_IMAGE_BYTES, "图片文件不能超过 5 MB")
+    ext = validate_image_upload(file, data)
+    upload_dir = os.path.join(UPLOAD_ROOT, "djdj")
     os.makedirs(upload_dir, exist_ok=True)
-    ext = os.path.splitext(file.filename or ".jpg")[1] or ".jpg"
     name = f"{rec_id}_{uuid.uuid4().hex[:8]}{ext}"
-    filepath = f"{upload_dir}/{name}"
+    filepath = os.path.join(upload_dir, name)
     with open(filepath, "wb") as f:
-        shutil.copyfileobj(file.file, f)
+        f.write(data)
     rec.image_path = f"djdj/{name}"
     db.commit()
     return {"message": "已上传", "image_path": rec.image_path}
 
 @router.delete("/djdj/delete-image/{rec_id}")
-def delete_djdj_image(rec_id: int, db: Session = Depends(get_db), _=Depends(require_admin)):
+def delete_djdj_image(rec_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     rec = db.query(DjDjRecord).get(rec_id)
     if not rec: raise HTTPException(404, "不存在")
+    if not _is_admin(current_user) and rec.created_by != current_user.id:
+        raise HTTPException(403, "只能删除自己创建数据的图片")
     if rec.image_path:
-        import os
-        filepath = f"uploads/{rec.image_path}"
-        if os.path.exists(filepath):
+        filepath = _safe_upload_path(rec.image_path)
+        if filepath and os.path.isfile(filepath):
             os.remove(filepath)
     rec.image_path = None
     db.commit()
@@ -1361,7 +1505,7 @@ def _cell_str(val) -> str:
 @router.post("/djdj/import")
 def import_djdj(file: UploadFile, db: Session = Depends(get_db), _=Depends(require_admin)):
     try:
-        data = file.file.read()
+        data = read_upload_limited(file, MAX_IMPORT_BYTES, "导入文件不能超过 10 MB")
         wb = openpyxl.load_workbook(io.BytesIO(data))
         ws = wb.active
         imported = 0
@@ -1427,7 +1571,7 @@ def list_icp(page: int = Query(1, ge=1), size: int = Query(20, ge=1, le=100),
 
 @router.post("/icp")
 def create_icp(body: dict, db: Session = Depends(get_db), user=Depends(get_current_user)):
-    data = {k: v for k, v in body.items() if hasattr(IcpRecord, k)}
+    data = {k: v for k, v in body.items() if hasattr(IcpRecord, k) and k not in _RECORD_READONLY_COLS}
     data["created_by"] = user.id
     rec = IcpRecord(**data)
     db.add(rec); db.commit(); db.refresh(rec)
@@ -1441,7 +1585,7 @@ def update_icp(rec_id: int, body: dict, db: Session = Depends(get_db), user=Depe
         raise HTTPException(403, "只能编辑自己创建的数据")
     try:
         for k, v in body.items():
-            if hasattr(rec, k) and k != "id" and k not in _READONLY_COLS:
+            if hasattr(rec, k) and k not in _RECORD_READONLY_COLS:
                 setattr(rec, k, v)
         db.commit()
     except Exception as e:
@@ -1571,7 +1715,7 @@ def list_supply_chain(page: int = Query(1, ge=1), size: int = Query(20, ge=1, le
 
 @router.post("/supply-chain")
 def create_supply_chain(body: dict, db: Session = Depends(get_db), user=Depends(get_current_user)):
-    data = {k: v for k, v in body.items() if hasattr(SupplyChain, k)}
+    data = {k: v for k, v in body.items() if hasattr(SupplyChain, k) and k not in _RECORD_READONLY_COLS}
     data["created_by"] = user.id
     rec = SupplyChain(**data)
     db.add(rec); db.commit(); db.refresh(rec)
@@ -1614,7 +1758,8 @@ def _normalize_industry(val: str) -> str:
 @router.post("/supply-chain/import")
 def import_supply_chain(file: UploadFile, db: Session = Depends(get_db), _=Depends(require_admin)):
     """从信息系统管理 Excel 文件中导入供应链单位信息（去重）。"""
-    wb = openpyxl.load_workbook(io.BytesIO(file.file.read()))
+    data = read_upload_limited(file, MAX_IMPORT_BYTES, "导入文件不能超过 10 MB")
+    wb = openpyxl.load_workbook(io.BytesIO(data))
     ws = wb.active
     # 查询已有单位名称用于去重
     existing = {r[0] for r in db.query(SupplyChain.company_name).all()}
@@ -1718,7 +1863,7 @@ def update_supply_chain(rec_id: int, body: dict, db: Session = Depends(get_db), 
         raise HTTPException(403, "只能编辑自己创建或认领的数据")
     try:
         for k, v in body.items():
-            if hasattr(rec, k) and k != "id" and k not in _READONLY_COLS:
+            if hasattr(rec, k) and k not in _RECORD_READONLY_COLS:
                 setattr(rec, k, v)
         db.commit()
     except Exception as e:
@@ -1746,7 +1891,8 @@ def delete_supply_chain(rec_id: int, db: Session = Depends(get_db), user=Depends
 
 @router.post("/icp/import")
 def import_icp(file: UploadFile, db: Session = Depends(get_db), _=Depends(require_admin)):
-    wb = openpyxl.load_workbook(io.BytesIO(file.file.read()))
+    data = read_upload_limited(file, MAX_IMPORT_BYTES, "导入文件不能超过 10 MB")
+    wb = openpyxl.load_workbook(io.BytesIO(data))
     ws = wb.active
     start = _find_data_start(ws)
     imported = 0

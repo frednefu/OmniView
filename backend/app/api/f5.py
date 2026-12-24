@@ -18,13 +18,18 @@ from app.utils.export import export_to_excel
 
 router = APIRouter(prefix="/f5", tags=["F5"])
 
+def _is_admin_user(user) -> bool:
+    role = getattr(user, "role", "")
+    return (role.value if hasattr(role, "value") else role) == "admin"
+
+
 
 # ─── 静态路由（必须在 /{id} 之前） ───
 
 @router.post("/test", response_model=F5TestResponse)
 async def test_connection(
     body: F5TestRequest,
-    current_user=Depends(get_current_user),
+    _=Depends(require_admin),
 ):
     result = await test_f5_connection(body.host, body.username, body.password, body.port)
     return result
@@ -90,7 +95,7 @@ def list_devices(
     result = []
     for dev in items:
         d = F5DeviceOut.model_validate(dev).model_dump()
-        d["password"] = dev.password or ""
+        d["password"] = (dev.password or "") if _is_admin_user(current_user) else ""
         result.append(d)
     return PaginatedResponse(
         items=result,
@@ -130,7 +135,7 @@ def get_device(
     if not dev:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="F5 设备不存在")
     data = F5DeviceOut.model_validate(dev).model_dump()
-    data["password"] = dev.password or ""
+    data["password"] = (dev.password or "") if _is_admin_user(current_user) else ""
     return data
 
 

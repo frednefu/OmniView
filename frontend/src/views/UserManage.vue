@@ -130,7 +130,7 @@ const formRef = ref(null)
 const form = reactive({ username: '', password: '', email: '', role: 'user' })
 const formRules = {
   username: [{ required: true, message: '请输入用户名', trigger: 'blur' }],
-  password: [{ required: true, message: '请输入密码', trigger: 'blur' }],
+  password: [{ required: true, message: '请输入密码', trigger: 'blur' }, { min: 8, message: '密码至少 8 位', trigger: 'blur' }],
   role: [{ required: true, message: '请选择角色', trigger: 'change' }],
 }
 
@@ -140,7 +140,7 @@ const resetting = ref(false)
 const passwordFormRef = ref(null)
 const passwordForm = reactive({ new_password: '' })
 const passwordRules = {
-  new_password: [{ required: true, message: '请输入新密码', trigger: 'blur' }],
+  new_password: [{ required: true, message: '请输入新密码', trigger: 'blur' }, { min: 8, message: '新密码至少 8 位', trigger: 'blur' }],
 }
 
 

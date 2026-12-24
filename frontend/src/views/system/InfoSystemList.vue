@@ -94,9 +94,24 @@
               <el-col :span="8"><el-form-item label="资产类型"><el-select v-model="form.system_type" style="width:100%"><el-option v-for="t in sysTypes" :key="t" :label="t" :value="t"/></el-select></el-form-item></el-col>
               <el-col :span="8"><el-form-item label="信息系统类型"><el-select v-model="form.sub_type" filterable style="width:100%" clearable><el-option v-for="t in subTypes" :key="t" :label="t" :value="t"/></el-select></el-form-item></el-col>
               <el-col :span="8"><el-form-item label="填报类型"><el-select v-model="form.fill_type" style="width:100%"><el-option v-for="t in ['导入','手动','自动','注销','申请注销','离线','失效']" :key="t" :label="t" :value="t"/></el-select></el-form-item></el-col>
-              <el-col :span="12"><el-form-item label="IP地址"><el-input v-model="form.ip_address" placeholder="多个IP用逗号分隔"/></el-form-item></el-col>
-              <el-col :span="12"><el-form-item label="域名"><el-input v-model="form.domain" placeholder="多个域名逗号分隔，不含http"/></el-form-item></el-col>
-              <el-col :span="12"><el-form-item label="入口地址"><el-input v-model="form.entry_url" placeholder="https://xxx.nefu.edu.cn"/></el-form-item></el-col>
+              <el-col :span="12">
+                <el-form-item label="域名">
+                  <el-input v-model="form.domain" placeholder="多个域名逗号分隔，不含http" @blur="handleDomainResolve" @keyup.enter="handleDomainResolve"/>
+                </el-form-item>
+              </el-col>
+              <el-col :span="12"><el-form-item label="IP地址"><el-input v-model="form.ip_address" placeholder="多个IP用逗号分隔（输入域名后自动从ZDNS获取）"/></el-form-item></el-col>
+              <el-col :span="12">
+                <el-form-item label="入口地址">
+                  <el-input v-model="form.entry_url" :class="{'url-check-failed': domainCheckState.status==='failed'}" placeholder="https://xxx.nefu.edu.cn" @input="onEntryUrlInput">
+                    <template #suffix>
+                      <span v-if="domainCheckState.status==='checking'" class="url-check-text checking">检测中...</span>
+                      <span v-else-if="domainCheckState.status==='ok'" class="url-check-text ok">可访问</span>
+                      <span v-else-if="domainCheckState.status==='failed'" class="url-check-text failed">无法访问</span>
+                    </template>
+                  </el-input>
+                  <div v-if="domainCheckState.message" class="url-check-message" :class="domainCheckState.status">{{ domainCheckState.message }}</div>
+                </el-form-item>
+              </el-col>
               <el-col :span="12"><el-form-item label="单位名称"><el-input v-model="form.org_name"/></el-form-item></el-col>
               <el-col :span="12"><el-form-item label="运维单位"><el-input v-model="form.dept_name"/></el-form-item></el-col>
               <el-col :span="8"><el-form-item label="联系人"><el-input v-model="form.contact"/></el-form-item></el-col>
@@ -329,6 +344,7 @@ const authStore=useAuthStore()
 const items=ref([]),loading=ref(false),page=ref(1),size=ref(20),total=ref(0),search=ref('')
 const filterSysType=ref(''),filterSubType=ref(''),filterManager=ref(''),filterOwner=ref(''),filterFillType=ref(''),filterUrlStatus=ref(''),filterClaimed=ref('')
 const selectedIds=ref([]),dlg=ref(false),isEdit=ref(false),editId=ref(null),fileInput=ref(null),syncLoading=ref(false),saving=ref(false)
+const domainCheckState = reactive({ status: '', message: '' })  // '' | checking | ok | failed
 const sortField=ref(''),sortOrder=ref('')
 function onSort({prop,order}){sortField.value=prop||'';sortOrder.value=order==='ascending'?'asc':'desc';page.value=1;fetchList()}
 const djdjSearching=ref(false),djdjOptions=ref([]),vendorNames=ref([]),deptOptions=ref([])
@@ -392,6 +408,8 @@ function onRowClick(row) { tableRef.value?.toggleRowSelection(row) }
 
 function resetForm(){
   Object.assign(form, baseForm())
+  domainCheckState.status = ''
+  domainCheckState.message = ''
   managerSelected.value=null; ownerSelected.value=null
   managerOptions.value=[]; ownerOptions.value=[]
   djdjOptions.value=[]
@@ -446,6 +464,56 @@ async function openCreate(){
   }
   dlg.value = true
 }
+function onEntryUrlInput() {
+  // 用户手动修改入口地址后清除自动检测标记
+  if (domainCheckState.status) {
+    domainCheckState.status = ''
+    domainCheckState.message = ''
+  }
+}
+
+async function handleDomainResolve() {
+  const raw = (form.domain || '').trim()
+  if (!raw) return
+  domainCheckState.status = 'checking'
+  domainCheckState.message = '正在查询 ZDNS 解析记录并检测入口地址...'
+  try {
+    // 1. 根据 ZDNS 获取 IP（IPv4、IPv6 使用逗号分隔）
+    const lookupRes = await api.get('/info-systems/zdns-lookup', { params: { domain: raw } })
+    const data = lookupRes.data || {}
+    if (data.domain) form.domain = data.domain
+    if (data.ip_address) {
+      form.ip_address = data.ip_address
+    } else {
+      ElMessage.warning('ZDNS 中未查询到该域名的 IPv4/IPv6 解析记录')
+    }
+    const firstDomain = (data.domain || raw).split(',')[0].trim()
+    if (!firstDomain) {
+      domainCheckState.status = 'failed'
+      domainCheckState.message = '域名格式不正确，请手动输入入口地址'
+      return
+    }
+    // 2. 自动填写 https://域名 并检测，失败再尝试 http
+    form.entry_url = `https://${firstDomain}`
+    const checkRes = await api.post('/info-systems/domain-check', { domain: firstDomain })
+    const chk = checkRes.data || {}
+    if (chk.ok) {
+      form.entry_url = chk.url || `https://${firstDomain}`
+      form.url_status = '在线'
+      domainCheckState.status = 'ok'
+      domainCheckState.message = chk.message || `入口地址可访问（${form.entry_url}）`
+    } else {
+      form.entry_url = chk.url || `https://${firstDomain}`
+      form.url_status = '离线'
+      domainCheckState.status = 'failed'
+      domainCheckState.message = chk.message || 'https 与 http 均无法访问，请手动输入入口地址'
+    }
+  } catch (e) {
+    domainCheckState.status = 'failed'
+    domainCheckState.message = e.response?.data?.detail || '域名解析或入口地址检测失败，请手动输入入口地址'
+  }
+}
+
 function openEdit(r){
   resetForm()  // 先清空所有字段，防止上次编辑/新建的残留数据泄漏
   editId.value=r.id; isEdit.value=true
@@ -772,4 +840,14 @@ onMounted(async()=>{
 .link-url{font-size:12px;color:#409eff;word-break:break-all;margin:4px 0;font-family:monospace}
 .link-meta{font-size:12px;color:#909399}
 .link-actions{display:flex;gap:4px;flex-shrink:0}
+
+.url-check-failed :deep(.el-input__wrapper) { box-shadow: 0 0 0 1px #f56c6c inset !important; }
+.url-check-text { font-size: 12px; white-space: nowrap; }
+.url-check-text.checking { color: #909399; }
+.url-check-text.ok { color: #67c23a; }
+.url-check-text.failed { color: #f56c6c; }
+.url-check-message { font-size: 12px; line-height: 1.4; margin-top: 3px; word-break: break-all; }
+.url-check-message.checking { color: #909399; }
+.url-check-message.ok { color: #67c23a; }
+.url-check-message.failed { color: #f56c6c; }
 </style>

@@ -56,7 +56,7 @@
         <el-form-item label="备案证明" v-if="isEdit">
           <input type="file" accept="image/*" @change="onImageUpload"/>
           <div v-if="editId && form.image_path" style="margin-top:6px;display:flex;align-items:flex-start;gap:4px">
-            <img :src="'/api/info-systems/djdj/image/'+editId" style="max-width:200px;max-height:150px;cursor:pointer;border:1px solid #eee" @click="previewVisible=true" @error="e=>{e.target.style.display='none';form.image_path=''}"/>
+            <img v-if="imageUrl" :src="imageUrl" style="max-width:200px;max-height:150px;cursor:pointer;border:1px solid #eee" @click="previewVisible=true" @error="imageUrl=''"/>
             <el-button link type="danger" :icon="Close" size="small" @click="handleDeleteImage"/>
           </div>
         </el-form-item>
@@ -66,13 +66,13 @@
     </el-dialog>
 
     <el-dialog v-model="previewVisible" title="备案证明" width="80%" :close-on-click-modal="true">
-      <img :src="'/api/info-systems/djdj/image/'+editId" style="max-width:100%" />
+      <img v-if="imageUrl" :src="imageUrl" style="max-width:100%" />
     </el-dialog>
   </div>
 </template>
 
 <script setup>
-import { ref, reactive, onMounted } from 'vue'
+import { ref, reactive, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Search, Close, Edit, Delete } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/store/auth'
@@ -82,14 +82,24 @@ const authStore=useAuthStore()
 const items=ref([]),loading=ref(false),page=ref(1),size=ref(20),total=ref(0),search=ref('')
 const selectedIds=ref([]),dlg=ref(false),isEdit=ref(false),editId=ref(null),fileInput=ref(null),previewVisible=ref(false)
 const form=reactive({record_no:'',system_name:'',org_name:'',eval_org:'',level:'',record_date:'',remark:'',image_path:''})
+const imageUrl=ref('')
+function revokeImage(){ if(imageUrl.value){ URL.revokeObjectURL(imageUrl.value); imageUrl.value='' } }
+async function loadImage(){
+  revokeImage()
+  if(!isEdit.value || !editId.value || !form.image_path) return
+  try{
+    const r=await api.get(`/info-systems/djdj/image/${editId.value}`,{responseType:'blob'})
+    imageUrl.value=URL.createObjectURL(r.data)
+  }catch{ imageUrl.value='' }
+}
 
 function resetForm(){Object.assign(form,{record_no:'',system_name:'',org_name:'',eval_org:'',level:'',record_date:'',remark:'',image_path:''})}
 function onSelect(v){selectedIds.value=v.map(r=>r.id)}
 const tableRef = ref(null)
 function onRowClick(row) { tableRef.value?.toggleRowSelection(row) }
 async function fetchList(){loading.value=true;try{const r=await api.get('/info-systems/djdj',{params:{page:page.value,size:size.value,search:search.value}});items.value=r.data.items;total.value=r.data.total}catch{}finally{loading.value=false}}
-function openCreate(){resetForm();isEdit.value=false;dlg.value=true}
-function openEdit(r){editId.value=r.id;isEdit.value=true;Object.keys(form).forEach(k=>{if(r[k]!==undefined)form[k]=r[k]||''});form.image_path=r.image_path||null;form.eval_org=r.eval_org||r.dept_name||'';dlg.value=true}
+function openCreate(){revokeImage();resetForm();isEdit.value=false;dlg.value=true}
+function openEdit(r){editId.value=r.id;isEdit.value=true;Object.keys(form).forEach(k=>{if(r[k]!==undefined)form[k]=r[k]||''});form.image_path=r.image_path||null;form.eval_org=r.eval_org||r.dept_name||'';dlg.value=true;loadImage()}
 async function handleSave(){
   try{
     const data={...form}
@@ -109,9 +119,10 @@ async function handleBatchDelete(){
 }
 function triggerImport(){fileInput.value?.click()}
 async function onFileChange(e){const file=e.target.files[0];if(!file)return;const fd=new FormData();fd.append('file',file);try{const r=await api.post('/info-systems/djdj/import',fd);const dupes=r.data.duplicates;if(dupes&&dupes.length>0){let msg=dupes.map(d=>`${d['备案编号']}: ${d['导入系统名']} ⇄ ${d['已存在系统名']}`).join('<br>');ElMessageBox.alert(msg,'重复数据('+dupes.length+'条)',{dangerouslyUseHTMLString:true,confirmButtonText:'知道了'})}ElMessage.success(r.data.message);fetchList()}catch(e){ElMessage.error(e.response?.data?.detail||'导入失败')}finally{e.target.value=''}}
-async function onImageUpload(e){const file=e.target.files[0];if(!file)return;const fd=new FormData();fd.append('file',file);try{const r=await api.post('/info-systems/djdj/upload-image/'+editId.value,fd);form.image_path=r.data.image_path;ElMessage.success('已上传')}catch{ElMessage.error('上传失败')}}
-async function handleDeleteImage(){try{await api.delete('/info-systems/djdj/delete-image/'+editId.value);form.image_path='';ElMessage.success('已删除')}catch{ElMessage.error('删除失败')}}
+async function onImageUpload(e){const file=e.target.files[0];if(!file)return;const fd=new FormData();fd.append('file',file);try{const r=await api.post('/info-systems/djdj/upload-image/'+editId.value,fd);form.image_path=r.data.image_path;ElMessage.success('已上传');loadImage()}catch{ElMessage.error('上传失败')}}
+async function handleDeleteImage(){try{await api.delete('/info-systems/djdj/delete-image/'+editId.value);revokeImage();form.image_path='';ElMessage.success('已删除')}catch{ElMessage.error('删除失败')}}
 async function handleExport(){try{const r=await api.get('/info-systems/djdj/export',{responseType:'blob'});const url=URL.createObjectURL(r.data);const a=document.createElement('a');a.href=url;a.download='djdj_export.xlsx';a.click();URL.revokeObjectURL(url)}catch{}}
+onBeforeUnmount(()=>revokeImage())
 onMounted(()=>{fetchList()})
 </script>
 <style scoped>.page{padding:20px}.page-header{display:flex;justify-content:space-between;align-items:center;margin-bottom:14px}.page-header h2{margin:0;font-size:20px}.header-actions{display:flex;gap:8px}.filter-bar{margin-bottom:14px;display:flex;gap:10px;align-items:center}</style>
