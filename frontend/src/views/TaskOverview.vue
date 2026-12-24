@@ -188,9 +188,10 @@
                 <span v-if="row.alerts.unhandled > 0" class="sub-text">未处置 {{ row.alerts.unhandled }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="90" fixed="right">
+            <el-table-column label="操作" width="190" fixed="right">
               <template #default="{ row }">
-                <el-button link type="primary" size="small" @click="goVMDetail(row.vm_name)">安全详情</el-button>
+                <el-button type="primary" size="small" @click="goVMDetail(row.vm_name)">安全详情</el-button>
+                <el-button type="warning" size="small" @click="handleRevokeVM(row)">撤销认领</el-button>
               </template>
             </el-table-column>
           </el-table>
@@ -231,10 +232,10 @@
               <template #default="{ row }">{{ row.domains?.length ? row.domains.join(', ') : (row.domain || '-') }}</template>
             </el-table-column>
             <el-table-column prop="ip_address" label="IP 地址" width="150" show-overflow-tooltip />
-            <el-table-column prop="dept_name" label="归属单位" min-width="130" show-overflow-tooltip />
+            <el-table-column prop="vendor_name" label="建设单位" min-width="150" show-overflow-tooltip />
             <el-table-column label="关联虚拟机" width="120" align="center">
               <template #default="{ row }">
-                <el-link v-if="row.vm_count > 0" type="primary" :underline="false" @click="openLinkDialog(row.system_name, row.vms, [])">
+                <el-link v-if="row.vm_count > 0" type="primary" :underline="false" @click="goSystemLink(row)">
                   {{ row.vm_count }} 台
                 </el-link>
                 <span v-else class="sub-text">0 台</span>
@@ -245,9 +246,11 @@
                 <el-tag :type="row.linked ? 'success' : 'warning'" size="small">{{ row.linked ? '已关联' : '未关联' }}</el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="90" fixed="right">
+            <el-table-column label="操作" width="230" fixed="right">
               <template #default="{ row }">
-                <el-button link type="primary" size="small" @click="openLinkDialog(row.system_name, row.vms, [])">查看关联</el-button>
+                <el-button type="success" size="small" @click="goSystemLink(row)">关联</el-button>
+                <el-button type="primary" size="small" @click="goSystemLink(row)">查看</el-button>
+                <el-button type="warning" size="small" @click="handleRevokeSystem(row)">撤销认领</el-button>
               </template>
             </el-table-column>
           </el-table>
@@ -310,9 +313,10 @@
                 <el-tag :type="row.linked ? 'success' : 'warning'" size="small">{{ row.linked ? '已关联' : '未关联' }}</el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="90" fixed="right">
+            <el-table-column label="操作" width="190" fixed="right">
               <template #default="{ row }">
-                <el-button link type="primary" size="small" @click="openLinkDialog(row.domain_name, row.vms, row.f5_chain)">查看关联</el-button>
+                <el-button type="primary" size="small" @click="openLinkDialog(row.domain_name, row.vms, row.f5_chain)">查看关联</el-button>
+                <el-button type="warning" size="small" @click="handleRevokeDomain(row)">撤销认领</el-button>
               </template>
             </el-table-column>
           </el-table>
@@ -433,15 +437,20 @@
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="匹配方式" width="100">
+        <el-table-column label="关联方式" width="100">
           <template #default="{ row }">
-            <el-tag size="small" :type="row.via === 'f5' ? 'warning' : row.via === 'manual' ? 'success' : ''">
+            <el-tag size="small" :type="row.via === 'f5' ? 'warning' : row.via === 'linked' ? 'success' : ''">
               {{ viaLabel(row.via) }}
             </el-tag>
           </template>
         </el-table-column>
+        <el-table-column label="角色" width="90">
+          <template #default="{ row }">{{ row.role || '-' }}</template>
+        </el-table-column>
+        <el-table-column prop="notes" label="备注" min-width="120" show-overflow-tooltip />
       </el-table>
     </el-dialog>
+
   </div>
 </template>
 
@@ -449,7 +458,8 @@
 import { ref, reactive, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '@/store/auth'
-import { getTaskOverview, getPersonalOverview } from '@/api/task-overview'
+import { getTaskOverview, getPersonalOverview, revokeMyVM, revokeMyDomain, revokeMySystem } from '@/api/task-overview'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { Refresh, Right, Monitor, Link, DataBoard, Plus, Promotion, Document as DocumentIcon } from '@element-plus/icons-vue'
 
 const router = useRouter()
@@ -460,6 +470,45 @@ const legacy = ref(null)
 const adminPanels = ref([])
 
 const linkDialog = reactive({ visible: false, title: '', vms: [], chain: [] })
+
+async function handleRevokeVM(row) {
+  try {
+    await ElMessageBox.confirm(`确定撤销认领虚拟机「${row.vm_name}」？撤销后将清空该虚拟机的负责人，并恢复为未认领状态。`, '撤销认领确认', { type: 'warning', confirmButtonText: '确定撤销', cancelButtonText: '取消' })
+  } catch { return }
+  try {
+    const res = await revokeMyVM(row.vm_id)
+    ElMessage.success(res.message || '已撤销认领')
+    await refresh()
+  } catch (e) {
+    ElMessage.error(e.response?.data?.detail || '撤销失败')
+  }
+}
+
+async function handleRevokeSystem(row) {
+  try {
+    await ElMessageBox.confirm(`确定撤销认领信息系统「${row.system_name}」？撤销后将清空该系统的管理员（认领）信息。`, '撤销认领确认', { type: 'warning', confirmButtonText: '确定撤销', cancelButtonText: '取消' })
+  } catch { return }
+  try {
+    const res = await revokeMySystem(row.id)
+    ElMessage.success(res.message || '已撤销认领')
+    await refresh()
+  } catch (e) {
+    ElMessage.error(e.response?.data?.detail || '撤销失败')
+  }
+}
+
+async function handleRevokeDomain(row) {
+  try {
+    await ElMessageBox.confirm(`确定撤销认领域名「${row.domain_name}」？撤销后将清空该域名的认领信息并恢复为未认领状态。`, '撤销认领确认', { type: 'warning', confirmButtonText: '确定撤销', cancelButtonText: '取消' })
+  } catch { return }
+  try {
+    const res = await revokeMyDomain(row.domain_name)
+    ElMessage.success(res.message || '已撤销认领')
+    await refresh()
+  } catch (e) {
+    ElMessage.error(e.response?.data?.detail || '撤销失败')
+  }
+}
 
 function formatDate(val) {
   if (!val) return ''
@@ -481,6 +530,7 @@ function qaxOnlineType(srv) {
 }
 
 function viaLabel(via) {
+  if (via === 'linked') return '资产关联'
   if (via === 'f5') return 'F5 链路'
   if (via === 'manual') return '手动关联'
   if (via === 'direct') return 'IP 直连'
@@ -520,6 +570,11 @@ function goVMList(filter) {
 
 function goVMDetail(name) {
   router.push({ path: '/task-overview/vm', query: { name } })
+}
+
+function goSystemLink(row) {
+  // 进入资产关联页面并选中对应信息系统
+  router.push({ path: '/monitor/link', query: { system_id: row.id } })
 }
 
 function openLinkDialog(title, vms, chain) {
@@ -572,7 +627,7 @@ onMounted(refresh)
 .greeting { font-size: 13px; color: var(--color-text-secondary); }
 .scope-pill { font-size: 12px; padding: 2px 10px; border-radius: 10px; background: rgba(64,158,255,.1); color: var(--color-primary); }
 
-.section-title { font-size: 15px; font-weight: 600; color: var(--color-text); margin: 20px 0 12px; padding-left: 10px; border-left: 3px solid var(--color-primary); }
+.section-title { font-size: 15px; font-weight: 700; color: var(--color-text); margin: 20px 0 12px; padding-left: 10px; border-left: 3px solid var(--color-primary); }
 .section-sub { font-size: 12px; font-weight: 400; color: var(--color-text-secondary); margin-left: 8px; }
 .section-head { display: flex; justify-content: space-between; align-items: center; }
 .section-head .section-title { margin-bottom: 12px; }
@@ -588,7 +643,7 @@ onMounted(refresh)
 .todo-domain .todo-icon { background: rgba(16,185,129,.12); color: #10b981; }
 .todo-sys .todo-icon { background: rgba(245,158,11,.14); color: #f59e0b; }
 .todo-body { flex: 1; min-width: 0; }
-.todo-label { font-size: 13px; color: var(--color-text-secondary); }
+.todo-label { font-size: 14px; font-weight: 700; color: var(--color-text); letter-spacing: .2px; }
 .todo-count { font-size: 28px; font-weight: 700; color: var(--color-text); line-height: 1.2; margin: 2px 0; }
 .todo-count .unit { font-size: 12px; font-weight: 400; color: var(--color-text-secondary); margin-left: 3px; }
 .todo-desc { font-size: 12px; color: var(--color-text-secondary); display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }

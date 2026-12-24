@@ -844,7 +844,7 @@ def _enrich_vms(db: Session, vm_rows: list) -> list[dict]:
     ip_list = list(vm_ips)
     for i in range(0, len(ip_list), 30):
         batch = ip_list[i:i + 30]
-        quoted = ",".join([f"'{ip}'" for ip in batch])
+        quoted = ",".join(["'" + ip.replace("\\", "\\\\").replace("'", "''") + "'" for ip in batch])
         try:
             rows = db.execute(text(f"SELECT ipv4, os_name FROM qax_servers WHERE ipv4 IN ({quoted})")).fetchall()
             for qr in rows:
@@ -985,6 +985,7 @@ def _enrich_vms(db: Session, vm_rows: list) -> list[dict]:
             "has_qax": any(ip in qax_ips for ip in vm_ips_r) if vm_ips_r else False,
             "has_backup": r.vm_name in dj_backup_info if hasattr(r, "vm_name") else False,
             "last_backup_time": dj_backup_info.get(r.vm_name).isoformat() if dj_backup_info.get(r.vm_name) else None,
+            "local_remark": "",
         })
     return items
 
@@ -1059,6 +1060,26 @@ def get_dept_vms(
         else:
             rows = [r for r in rows if r.department_id in visible_depts]
     all_items = _enrich_vms(db, rows)
+    # 本地备注（加密存储）：仅虚拟机管理员（认领人本人）和系统管理员可查看
+    try:
+        from app.services.remark_crypto import decrypt_remark
+        remark_rows = db.execute(text(
+            "SELECT vm_name, local_remark FROM asset_inventory WHERE local_remark IS NOT NULL AND local_remark != ''"
+        )).fetchall()
+        remark_map = {r.vm_name: r.local_remark for r in remark_rows}
+        is_admin_view = _is_admin_user(current_user)
+        visible_cache = {}
+        for it in all_items:
+            vm_name = it.get("vm_name")
+            if vm_name in remark_map and (is_admin_view or it.get("owner_user_id") == current_user.id):
+                if vm_name not in visible_cache:
+                    visible_cache[vm_name] = decrypt_remark(remark_map[vm_name])
+                it["local_remark"] = visible_cache[vm_name]
+            else:
+                it["local_remark"] = ""
+    except Exception:
+        for it in all_items:
+            it.setdefault("local_remark", "")
     if search:
         kw = search.lower()
         all_items = [it for it in all_items

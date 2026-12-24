@@ -21,7 +21,9 @@ from app.models.zdns import ZDNSDomainMap
 from app.models.f5 import F5VirtualServer, F5PoolMember, F5ApplicationMap
 from app.models.scan_result import ScanResult
 from app.models.dingjia import DingJiaBackupRecord
-from app.models.qax import QianXinServer, QianXinAlert, QianXinDevice
+from app.models.qax import QianXinServer, QianXinAlert, QianXinDevice, QianXinPort, QianXinProcess, QianXinSoftware
+from app.services.remark_crypto import encrypt_remark, decrypt_remark
+from app.services.remark_clean import dedup_local_remark
 
 router = APIRouter(prefix="/task-overview", tags=["待办任务-个人"])
 
@@ -37,6 +39,11 @@ def _is_admin(user) -> bool:
     r = getattr(user, "role", "")
     v = r.value if hasattr(r, "value") else r
     return v == "admin"
+
+
+def current_user_role(user) -> str:
+    r = getattr(user, "role", "")
+    return r.value if hasattr(r, "value") else str(r)
 
 
 def _split_tokens(value) -> list[str]:
@@ -108,28 +115,34 @@ class _LinkIndex:
         self.vm_by_name = {}
         self.vm_by_ip = defaultdict(list)
         self.vm_by_mac = defaultdict(list)
-        for vm in db.query(VMInventory).all():
+        for vm_name, ip_address, mac_address, power_state, os_name in db.query(
+            VMInventory.vm_name, VMInventory.ip_address, VMInventory.mac_address,
+            VMInventory.power_state, VMInventory.os_name,
+        ).all():
             info = {
-                "vm_name": vm.vm_name,
-                "ip_address": vm.ip_address or "",
-                "mac_address": vm.mac_address or "",
-                "power_state": vm.power_state or "",
-                "os_name": vm.os_name or "",
-                "ips": _split_tokens(vm.ip_address),
-                "macs": [m.lower() for m in _split_tokens(vm.mac_address)],
+                "vm_name": vm_name,
+                "ip_address": ip_address or "",
+                "mac_address": mac_address or "",
+                "power_state": power_state or "",
+                "os_name": os_name or "",
+                "ips": _split_tokens(ip_address),
+                "macs": [m.lower() for m in _split_tokens(mac_address)],
             }
             self.vms.append(info)
-            self.vm_by_name.setdefault(vm.vm_name, info)
+            self.vm_by_name.setdefault(vm_name, info)
             for ip in info["ips"]:
                 self.vm_by_ip[ip].append(info)
             for mac in info["macs"]:
                 self.vm_by_mac[mac].append(info)
 
         # ── 交换机 IP→MAC ──
+        # 仅取去重后的 IP↔MAC 对（避免加载全量扫描结果，显著提升速度）
         self.switch_ip_to_mac = defaultdict(list)
-        for ip, mac in db.query(ScanResult.ip_address, ScanResult.mac_address).filter(
-            ScanResult.ip_address != "", ScanResult.mac_address != "",
-        ).all():
+        sr_rows = db.execute(text(
+            "SELECT DISTINCT ip_address, mac_address FROM scan_results "
+            "WHERE ip_address != '' AND mac_address != ''"
+        )).fetchall()
+        for ip, mac in sr_rows:
             for m in _split_tokens(mac):
                 ml = m.lower()
                 if ml and ml not in self.switch_ip_to_mac[ip]:
@@ -153,38 +166,47 @@ class _LinkIndex:
         # ── F5 ──
         self.f5app_by_domain = defaultdict(list)
         self.f5app_by_vsip = defaultdict(list)
-        for am in db.query(F5ApplicationMap).all():
+        for domain_name, vs_name, vs_ip, vs_port, pool_name, rule_name, member_ip, source in db.query(
+            F5ApplicationMap.domain_name, F5ApplicationMap.vs_name, F5ApplicationMap.vs_ip,
+            F5ApplicationMap.vs_port, F5ApplicationMap.pool_name, F5ApplicationMap.rule_name,
+            F5ApplicationMap.member_ip, F5ApplicationMap.source,
+        ).all():
             item = {
-                "domain": (am.domain_name or "").lower(),
-                "vs_name": am.vs_name or "",
-                "vs_ip": am.vs_ip or "",
-                "vs_port": am.vs_port,
-                "pool_name": am.pool_name or "",
-                "rule_name": am.rule_name or "",
-                "member_ip": (am.member_ip or "").strip(),
-                "source": am.source or "",
+                "domain": (domain_name or "").lower(),
+                "vs_name": vs_name or "",
+                "vs_ip": vs_ip or "",
+                "vs_port": vs_port,
+                "pool_name": pool_name or "",
+                "rule_name": rule_name or "",
+                "member_ip": (member_ip or "").strip(),
+                "source": source or "",
             }
-            if am.domain_name:
-                self.f5app_by_domain[am.domain_name.lower()].append(item)
-            if am.vs_ip:
-                self.f5app_by_vsip[am.vs_ip].append(item)
+            if domain_name:
+                self.f5app_by_domain[domain_name.lower()].append(item)
+            if vs_ip:
+                self.f5app_by_vsip[vs_ip].append(item)
 
         self.vs_by_ip = defaultdict(list)
-        for vs in db.query(F5VirtualServer).all():
-            if vs.vs_ip:
-                self.vs_by_ip[vs.vs_ip].append({
-                    "f5_device_id": vs.f5_device_id,
-                    "name": vs.name,
-                    "vs_ip": vs.vs_ip,
-                    "vs_port": vs.vs_port,
-                    "pool_name": vs.pool_name or "",
+        for f5_device_id, name, vs_ip, vs_port, pool_name in db.query(
+            F5VirtualServer.f5_device_id, F5VirtualServer.name,
+            F5VirtualServer.vs_ip, F5VirtualServer.vs_port, F5VirtualServer.pool_name,
+        ).all():
+            if vs_ip:
+                self.vs_by_ip[vs_ip].append({
+                    "f5_device_id": f5_device_id,
+                    "name": name or "",
+                    "vs_ip": vs_ip,
+                    "vs_port": vs_port,
+                    "pool_name": pool_name or "",
                 })
 
         self.pool_members = defaultdict(list)
-        for pm in db.query(F5PoolMember).filter(F5PoolMember.member_ip != "").all():
-            key = (pm.f5_device_id, pm.pool_name or "")
-            if pm.member_ip not in self.pool_members[key]:
-                self.pool_members[key].append(pm.member_ip)
+        for f5_device_id, pool_name, member_ip in db.query(
+            F5PoolMember.f5_device_id, F5PoolMember.pool_name, F5PoolMember.member_ip,
+        ).filter(F5PoolMember.member_ip != "").all():
+            key = (f5_device_id, pool_name or "")
+            if member_ip not in self.pool_members[key]:
+                self.pool_members[key].append(member_ip)
 
         # ── 椒图服务器：IP → 服务器 ──
         self.qax_by_ip = defaultdict(list)
@@ -197,6 +219,12 @@ class _LinkIndex:
                 lst = self.qax_by_ip[ip]
                 if all(x.id != srv.id for x in lst):
                     lst.append(srv)
+
+        # ── 椒图资产详情实际计数（qax_servers 列表接口无计数，按详情表统计） ──
+        self.server_counts = {}
+        for model, key in ((QianXinPort, "ports"), (QianXinProcess, "processes"), (QianXinSoftware, "software")):
+            for sid, cnt in db.query(model.server_id, func.count(model.id)).group_by(model.server_id).all():
+                self.server_counts.setdefault(sid, {})[key] = int(cnt or 0)
 
         # ── 告警聚合：(device_id, machine_uuid) → 统计 ──
         self.alert_stats = {}
@@ -216,20 +244,7 @@ class _LinkIndex:
                 "last_time": int(last_ts) if last_ts else None,
             }
 
-        # ── 鼎甲备份 ──
-        self.backup_by_vm = {}
-        for rec in db.query(DingJiaBackupRecord).filter(
-            DingJiaBackupRecord.vm_name.isnot(None), DingJiaBackupRecord.vm_name != "",
-        ).all():
-            cur = self.backup_by_vm.get(rec.vm_name)
-            rt = rec.last_run_time
-            if cur is None or (rt and (not cur["last_run_time"] or rt > cur["last_run_time"])):
-                self.backup_by_vm[rec.vm_name] = {
-                    "last_run_time": rt,
-                    "state": rec.state or "",
-                    "last_run_result": rec.last_run_result or "",
-                    "versions": rec.backup_versions or 0,
-                }
+
 
     def find_vms_by_ip(self, ip: str) -> list[dict]:
         """IP → VM 列表：优先 VM IP 直接匹配，否则交换机 MAC 兜底。"""
@@ -265,6 +280,7 @@ class _LinkIndex:
         return servers
 
     def server_dict(self, srv: QianXinServer) -> dict:
+        cnt = self.server_counts.get(srv.id, {})
         return {
             "server_id": srv.id,
             "device_id": srv.device_id,
@@ -282,9 +298,9 @@ class _LinkIndex:
             "online_status": srv.online_status or 0,
             "run_status": srv.run_status or 0,
             "machine_group": srv.machine_group or "",
-            "port_count": srv.port_count or 0,
-            "process_count": srv.process_count or 0,
-            "software_count": srv.software_count or 0,
+            "port_count": cnt.get("ports", srv.port_count or 0),
+            "process_count": cnt.get("processes", srv.process_count or 0),
+            "software_count": cnt.get("software", srv.software_count or 0),
             "web_count": srv.web_count or 0,
             "web_server_count": srv.web_server_count or 0,
             "database_count": srv.database_count or 0,
@@ -371,12 +387,32 @@ class _LinkIndex:
 
 # ═══════════════════════ 个人数据集 ═══════════════════════
 
+def _get_backup_map(db: Session, vm_names) -> dict:
+    """只查询指定虚拟机的鼎甲备份最新记录（避免全表加载）。"""
+    names = [n for n in set(vm_names or []) if n]
+    if not names:
+        return {}
+    result = {}
+    for rec in db.query(DingJiaBackupRecord).filter(DingJiaBackupRecord.vm_name.in_(names)).all():
+        cur = result.get(rec.vm_name)
+        rt = rec.last_run_time
+        if cur is None or (rt and (not cur["last_run_time"] or rt > cur["last_run_time"])):
+            result[rec.vm_name] = {
+                "last_run_time": rt,
+                "state": rec.state or "",
+                "last_run_result": rec.last_run_result or "",
+                "versions": rec.backup_versions or 0,
+            }
+    return result
+
+
 def _build_my_vms(db: Session, user: User, idx: _LinkIndex) -> list[dict]:
     rows = db.query(AssetInventory, VMInventory).join(
         VMInventory, VMInventory.vm_name == AssetInventory.vm_name,
     ).filter(AssetInventory.owner_user_id == user.id).all()
 
     dept_names = {d.id: d.dwmc for d in db.query(Department).all()}
+    backup_map = _get_backup_map(db, [vm.vm_name for _, vm in rows])
     items = []
     seen = set()
     for asset, vm in rows:
@@ -394,13 +430,14 @@ def _build_my_vms(db: Session, user: User, idx: _LinkIndex) -> list[dict]:
         alerts = idx.alerts_for_servers(servers)
         primary_srv = idx.server_dict(servers[0]) if servers else None
 
-        bk = idx.backup_by_vm.get(vm.vm_name)
+        bk = backup_map.get(vm.vm_name)
         last_backup = bk["last_run_time"] if bk else None
         backup_stale = False
         if last_backup:
             backup_stale = (datetime.now() - last_backup).days > 15
 
         items.append({
+            "vm_id": vm.id,
             "vm_name": vm.vm_name,
             "ip_address": vm.ip_address or "",
             "primary_ip": vm_ips[0] if vm_ips else "",
@@ -414,6 +451,7 @@ def _build_my_vms(db: Session, user: User, idx: _LinkIndex) -> list[dict]:
             "resource_pool": vm.resource_pool or "",
             "vm_folder": vm.vm_folder or "",
             "remark": vm.remark or "",
+            "local_remark": decrypt_remark(asset.local_remark),
             "department_id": asset.department_id,
             "department_name": dept_names.get(asset.department_id, ""),
             "backup": {
@@ -465,55 +503,36 @@ def _build_my_systems(db: Session, user: User, idx: _LinkIndex) -> list[dict]:
     for l in links:
         links_by_sys[l.info_system_id].append(l)
 
-    domain_cache = {}
     result = []
-    from urllib.parse import urlparse
     for s in systems:
         domains = _normalize_domains([s.domain, s.entry_url])
-        ip_tokens = _split_tokens(s.ip_address)
-        if s.entry_url:
-            try:
-                host = urlparse(s.entry_url if "://" in s.entry_url else "http://" + s.entry_url).hostname or ""
-                if host and all(ch.isdigit() or ch == "." for ch in host):
-                    ip_tokens.append(host)
-            except Exception:
-                pass
-        linked_vm_names = []
-        for l in links_by_sys.get(s.id, []):
-            if l.asset_type == "vm" and l.asset_key:
-                linked_vm_names.append(l.asset_key)
-            elif l.asset_type == "domain" and l.asset_key:
-                nd = _normalize_domains([l.asset_key])
-                for d in nd:
-                    if d not in domains:
-                        domains.append(d)
-
         vms = []
         seen = set()
+        linked_all = links_by_sys.get(s.id, [])
+        linked_type_counts = defaultdict(int)
 
-        def _add_vm(vm_name, ip="", via="manual"):
-            if vm_name in seen:
-                return
-            vm = idx.vm_by_name.get(vm_name)
-            seen.add(vm_name)
-            vms.append({
-                "vm_name": vm_name,
-                "ip_address": vm["ip_address"] if vm else ip,
-                "match_ip": ip,
-                "power_state": vm["power_state"] if vm else "",
-                "os_name": vm["os_name"] if vm else "",
-                "via": via,
-            })
-
-        for vn in linked_vm_names:
-            _add_vm(vn, "", "manual")
-        for vm, ip in idx.find_vms_by_ips(ip_tokens):
-            _add_vm(vm["vm_name"], ip, "direct")
-        for d in domains:
-            if d not in domain_cache:
-                domain_cache[d] = idx.resolve_domain(d)
-            for vm in domain_cache[d]["vms"]:
-                _add_vm(vm["vm_name"], vm.get("match_ip", ""), "domain")
+        # 以「资产关联」（system_asset_links）为准，不再使用域名/IP 推断
+        for l in linked_all:
+            linked_type_counts[l.asset_type] += 1
+            if l.asset_type == "domain" and l.asset_key:
+                for d in _normalize_domains([l.asset_key]):
+                    if d not in domains:
+                        domains.append(d)
+            elif l.asset_type == "vm" and l.asset_key:
+                if l.asset_key in seen:
+                    continue
+                seen.add(l.asset_key)
+                vm = idx.vm_by_name.get(l.asset_key)
+                vms.append({
+                    "vm_name": l.asset_key,
+                    "ip_address": vm["ip_address"] if vm else "",
+                    "power_state": vm["power_state"] if vm else "",
+                    "os_name": vm["os_name"] if vm else "",
+                    "via": "linked",
+                    "role": l.asset_label or "",
+                    "notes": l.notes or "",
+                    "link_id": l.id,
+                })
 
         result.append({
             "id": s.id,
@@ -527,10 +546,13 @@ def _build_my_systems(db: Session, user: User, idx: _LinkIndex) -> list[dict]:
             "manager_name": s.manager_name or "",
             "dept_id": s.dept_id,
             "dept_name": s.dept_name or dept_names.get(s.dept_id, ""),
+            "vendor_name": s.vendor_name or "",
             "fill_type": s.fill_type or "",
             "vm_count": len(vms),
             "vms": vms,
             "linked": len(vms) > 0,
+            "linked_asset_total": len(linked_all),
+            "linked_types": dict(linked_type_counts),
         })
     return result
 
@@ -571,24 +593,65 @@ def _todo_counts(db: Session, user: User, top_dept: dict | None) -> dict:
     """待认领数量 = 本单位未认领 ∪ 未关联部门（未关联资产）的未认领数据。
 
     与信息资产管理页面筛选口径一致，按标识去重。
+    虚拟机待认领使用轻量 SQL 直接统计（不再加载并增强全量 VM 列表），域名/信息系统复用资产接口口径。
     """
-    from app.api.assets import get_dept_vms, get_dept_domains, get_dept_systems
+    from app.api.assets import (
+        get_dept_domains, get_dept_systems, _get_visible_dept_ids, _get_sub_dept_ids,
+    )
     huge = 100000
     did = top_dept["id"] if top_dept else None
+    role_val = current_user_role(user)
+    is_normal = role_val not in ("admin", "dept_admin")
+    try:
+        visible = _get_visible_dept_ids(db, user)
+    except Exception:
+        visible = None
 
-    def _vm_items(dept_id):
+    def _vm_unclaimed_dept(dept_id) -> set:
         if dept_id is None:
-            return []
+            return set()
         try:
-            r = get_dept_vms(
-                dept_id=dept_id, page=1, size=huge, search="", claim_status="",
-                claimed="no", has_qax="", has_backup="", power_state="",
-                os_name="", network_name="", vm_folder="", source_status="",
-                db=db, current_user=user,
-            )
-            return r.get("items", [])
+            sub_ids = _get_sub_dept_ids(db, dept_id)
+            if visible is not None:
+                sub_ids = [x for x in sub_ids if x in visible]
+            if not sub_ids:
+                return set()
+            ph = ",".join(str(int(x)) for x in sub_ids)
+            rows = db.execute(text(
+                f"SELECT DISTINCT v.vm_name FROM vm_inventory v "
+                f"JOIN asset_inventory a ON v.vm_name = a.vm_name "
+                f"LEFT JOIN users u ON a.owner_user_id = u.id "
+                f"WHERE a.department_id IN ({ph}) AND v.vm_name IS NOT NULL AND v.vm_name != '' "
+                f"AND (COALESCE(u.name, u.username) IS NULL OR COALESCE(u.name, u.username) = '')"
+            )).fetchall()
+            return {r[0] for r in rows if r[0]}
         except Exception:
-            return []
+            return set()
+
+    def _vm_unclaimed_unlinked() -> set:
+        try:
+            sql = (
+                "SELECT DISTINCT v.vm_name FROM vm_inventory v "
+                "LEFT JOIN asset_inventory a ON v.vm_name = a.vm_name "
+                "LEFT JOIN users u ON a.owner_user_id = u.id "
+                "WHERE (a.id IS NULL OR a.claim_status = 'unlinked') "
+                "AND v.vm_name IS NOT NULL AND v.vm_name != '' "
+                "AND (COALESCE(u.name, u.username) IS NULL OR COALESCE(u.name, u.username) = '')"
+            )
+            params = {}
+            if is_normal:
+                sql += " AND (a.owner_user_id IS NULL OR a.owner_user_id = :uid)"
+                params["uid"] = user.id
+            if visible is not None:
+                if visible:
+                    ph = ",".join(str(int(x)) for x in visible)
+                    sql += f" AND (a.department_id IS NULL OR a.department_id IN ({ph}))"
+                else:
+                    sql += " AND a.department_id IS NULL"
+            rows = db.execute(text(sql), params).fetchall()
+            return {r[0] for r in rows if r[0]}
+        except Exception:
+            return set()
 
     def _domain_items(dept_id):
         try:
@@ -610,17 +673,17 @@ def _todo_counts(db: Session, user: User, top_dept: dict | None) -> dict:
         except Exception:
             return []
 
-    # 本单位未认领
-    vm_dept = _vm_items(did)
+    # 虚拟机：本单位未认领 ∪ 未关联部门
+    vm_dept_set = _vm_unclaimed_dept(did)
+    vm_unlinked_set = _vm_unclaimed_unlinked()
+    vm_all_set = vm_dept_set | vm_unlinked_set
+
+    # 域名 / 信息系统
     dom_dept = _domain_items(did) if did is not None else []
     is_dept = _is_items(did) if did is not None else []
-    # 未关联部门（全量未关联资产视图）
-    vm_unlinked = _vm_items(0)
     dom_unlinked = _domain_items(0)
     is_unlinked = _is_items(0)
 
-    vm_keys = {it.get("vm_name") or it.get("id") for it in vm_dept}
-    vm_keys |= {it.get("vm_name") or it.get("id") for it in vm_unlinked}
     dom_keys = {(it.get("domain_name") or "").lower() for it in dom_dept}
     dom_keys |= {(it.get("domain_name") or "").lower() for it in dom_unlinked}
     dom_keys.discard("")
@@ -628,16 +691,16 @@ def _todo_counts(db: Session, user: User, top_dept: dict | None) -> dict:
     is_keys |= {it.get("id") for it in is_unlinked}
     is_keys.discard(None)
 
-    vm_dept_count = len({it.get("vm_name") or it.get("id") for it in vm_dept})
+    vm_dept_count = len(vm_dept_set)
     dom_dept_count = len({(it.get("domain_name") or "").lower() for it in dom_dept} - {""})
     is_dept_count = len({it.get("id") for it in is_dept} - {None})
 
     return {
         "dept_id": did,
         "dept_name": top_dept.get("name", "") if top_dept else "",
-        "vm_unclaimed": len(vm_keys),
+        "vm_unclaimed": len(vm_all_set),
         "vm_unclaimed_dept": vm_dept_count,
-        "vm_unclaimed_unassigned": len(vm_keys) - vm_dept_count,
+        "vm_unclaimed_unassigned": len(vm_all_set) - vm_dept_count,
         "domain_unclaimed": len(dom_keys),
         "domain_unclaimed_dept": dom_dept_count,
         "domain_unclaimed_unassigned": len(dom_keys) - dom_dept_count,
@@ -813,10 +876,11 @@ def my_vm_detail(
             for mac in _split_tokens(vm_row.mac_address):
                 query_ips.extend(idx.switch_ip_to_mac.get(mac.lower(), []))
         servers = idx.find_qax_servers_by_ips(query_ips)
-        bk = idx.backup_by_vm.get(vm_name)
+        bk = _get_backup_map(db, [vm_name]).get(vm_name)
         last_backup = bk["last_run_time"] if bk else None
         dept = db.query(Department).get(asset.department_id) if asset.department_id else None
         vm_item = {
+            "vm_id": vm_row.id,
             "vm_name": vm_row.vm_name,
             "ip_address": vm_row.ip_address or "",
             "primary_ip": vm_ips[0] if vm_ips else "",
@@ -830,6 +894,7 @@ def my_vm_detail(
             "resource_pool": vm_row.resource_pool or "",
             "vm_folder": vm_row.vm_folder or "",
             "remark": vm_row.remark or "",
+            "local_remark": decrypt_remark(asset.local_remark),
             "department_id": asset.department_id,
             "department_name": dept.dwmc if dept else "",
             "backup": {
@@ -888,9 +953,137 @@ def my_vm_detail(
             "total": total, "page": page, "size": size,
         }
 
+    vm_item["owner_user_id"] = asset.owner_user_id
+    vm_item["can_edit_local_remark"] = bool(
+        _is_admin(current_user) or (asset.owner_user_id == current_user.id)
+    )
     return {
         "vm": vm_item,
         "qax_servers": [idx.server_dict(s) for s in servers],
         "alerts": alert_payload,
         "alert_stats": alert_stats,
     }
+
+
+class VMLocalRemarkBody(BaseModel):
+    vm_name: str
+    local_remark: str = ""
+
+
+@router.put("/vm-local-remark")
+def update_vm_local_remark(
+    body: VMLocalRemarkBody,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """虚拟机管理员（认领人）和系统管理员维护本地备注（Fernet 加密后存入 asset_inventory.local_remark）。"""
+    vm_name = (body.vm_name or "").strip()
+    if not vm_name:
+        raise HTTPException(status_code=400, detail="虚拟机名称不能为空")
+    vm_row = db.query(VMInventory).filter(VMInventory.vm_name == vm_name).first()
+    if not vm_row:
+        raise HTTPException(status_code=404, detail="虚拟机不存在")
+    asset = db.query(AssetInventory).filter(AssetInventory.vm_name == vm_name).first()
+    is_admin = _is_admin(current_user)
+    is_owner = bool(asset and asset.owner_user_id == current_user.id)
+    if not is_admin and not is_owner:
+        raise HTTPException(status_code=403, detail="仅虚拟机管理员或系统管理员可维护本地备注")
+    raw_plain = body.local_remark if body.local_remark is not None else ""
+    # 清理多余空格/换行，并剔除与虚拟机「备注」字段重复的内容
+    plain = dedup_local_remark(raw_plain, vm_row.remark or "")
+    try:
+        cipher = encrypt_remark(plain)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"本地备注加密失败：{e}")
+    if not asset:
+        asset = AssetInventory(vm_name=vm_name, claim_status="unlinked")
+        db.add(asset)
+    asset.local_remark = cipher
+    db.commit()
+    return {
+        "message": "本地备注已保存（已自动清理空格/换行并去除与备注重复内容，加密存储）",
+        "vm_name": vm_name,
+        "local_remark": plain,
+    }
+
+
+@router.get("/vm-assets")
+def my_vm_assets(
+    vm_name: str = Query(..., min_length=1, max_length=255),
+    kind: str = Query(..., pattern="^(ports|processes|software)$"),
+    page: int = Query(1, ge=1),
+    size: int = Query(20, ge=1, le=200),
+    search: str = Query("", max_length=256),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """我的虚拟机椒图资产详情：端口 / 进程 / 软件列表。"""
+    asset = db.query(AssetInventory).filter(AssetInventory.vm_name == vm_name).first()
+    if not asset or (asset.owner_user_id != current_user.id and not _is_admin(current_user)):
+        raise HTTPException(status_code=404, detail="未找到该虚拟机或无权查看")
+    vm_row = db.query(VMInventory).filter(VMInventory.vm_name == vm_name).first()
+    if not vm_row:
+        raise HTTPException(status_code=404, detail="虚拟机不存在")
+
+    idx = _LinkIndex(db)
+    vm_ips = _split_tokens(vm_row.ip_address)
+    query_ips = list(vm_ips)
+    if not query_ips:
+        for mac in _split_tokens(vm_row.mac_address):
+            query_ips.extend(idx.switch_ip_to_mac.get(mac.lower(), []))
+    servers = idx.find_qax_servers_by_ips(query_ips)
+    sids = [s.id for s in servers]
+    if not sids:
+        return {"items": [], "total": 0, "page": page, "size": size}
+
+    if kind == "ports":
+        model = QianXinPort
+        q = db.query(model).filter(model.server_id.in_(sids))
+        if search:
+            q = q.filter(or_(
+                model.port.contains(search),
+                model.protocol.contains(search),
+                model.process_name.contains(search),
+                model.start_user.contains(search),
+                model.process_version.contains(search),
+            ))
+        total = q.count()
+        rows = q.order_by(model.id).offset((page - 1) * size).limit(size).all()
+        items = [{
+            "port": p.port or "", "protocol": p.protocol or "",
+            "process_name": p.process_name or "", "start_user": p.start_user or "",
+            "process_version": p.process_version or "",
+        } for p in rows]
+    elif kind == "processes":
+        model = QianXinProcess
+        q = db.query(model).filter(model.server_id.in_(sids))
+        if search:
+            q = q.filter(or_(
+                model.process_name.contains(search),
+                model.pid.contains(search),
+                model.start_user.contains(search),
+            ))
+        total = q.count()
+        rows = q.order_by(model.id).offset((page - 1) * size).limit(size).all()
+        items = [{
+            "process_name": p.process_name or "", "pid": p.pid or "",
+            "start_user": p.start_user or "", "cpu_percent": p.cpu_percent or "",
+            "mem_percent": p.mem_percent or "",
+        } for p in rows]
+    else:
+        model = QianXinSoftware
+        q = db.query(model).filter(model.server_id.in_(sids))
+        if search:
+            q = q.filter(or_(
+                model.software_name.contains(search),
+                model.version.contains(search),
+                model.install_path.contains(search),
+            ))
+        total = q.count()
+        rows = q.order_by(model.id).offset((page - 1) * size).limit(size).all()
+        items = [{
+            "software_name": s.software_name or "", "version": s.version or "",
+            "install_path": s.install_path or "",
+        } for s in rows]
+
+    return {"items": items, "total": total, "page": page, "size": size}

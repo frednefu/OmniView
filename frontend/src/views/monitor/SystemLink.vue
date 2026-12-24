@@ -122,8 +122,14 @@
         </el-col>
         <el-col :span="17">
           <el-table :data="searchResults" stripe size="small" v-loading="searching" max-height="400" @selection-change="onVMSelect">
-            <el-table-column type="selection" width="35" />
+            <el-table-column type="selection" width="35" :selectable="isRowSelectable" />
             <el-table-column prop="name" label="名称" width="160" show-overflow-tooltip />
+            <el-table-column label="关联状态" width="80">
+              <template #default="{ row }">
+                <el-tag v-if="isAlreadyLinked(row)" type="info" size="small">已关联</el-tag>
+                <el-tag v-else type="success" size="small">未关联</el-tag>
+              </template>
+            </el-table-column>
             <el-table-column prop="ip" label="IP" width="140" />
             <el-table-column prop="extra" label="电源" width="50" align="center">
               <template #default="{row}"><el-tag :type="row.extra==='poweredOn'?'success':'info'" size="small">{{ row.extra==='poweredOn'?'开':'关' }}</el-tag></template>
@@ -143,7 +149,13 @@
       <!-- 其他类型：普通搜索表格 -->
       <template v-else>
         <el-table :data="searchResults" stripe size="small" v-loading="searching" max-height="300" @selection-change="onAssetSelect">
-          <el-table-column type="selection" width="40" />
+          <el-table-column type="selection" width="40" :selectable="isRowSelectable" />
+          <el-table-column label="关联状态" width="80">
+            <template #default="{ row }">
+              <el-tag v-if="isAlreadyLinked(row)" type="info" size="small">已关联</el-tag>
+              <el-tag v-else type="success" size="small">未关联</el-tag>
+            </template>
+          </el-table-column>
           <el-table-column prop="name" label="名称" min-width="180" show-overflow-tooltip />
           <el-table-column prop="ip" label="IP" width="150" />
           <el-table-column prop="extra" label="补充信息" width="120" />
@@ -153,7 +165,7 @@
 
       <template #footer>
         <el-button @click="showAddDialog=false">取消</el-button>
-        <el-button type="primary" @click="doLink" :disabled="selectedAssets.length===0">关联选中 ({{ selectedAssets.length }})</el-button>
+        <el-button type="primary" @click="doLink" :loading="linkSubmitting" :disabled="selectedAssets.length===0 || linkSubmitting">关联选中 ({{ selectedAssets.length }})</el-button>
       </template>
     </el-dialog>
 
@@ -181,10 +193,12 @@
 
 <script setup>
 import { ref, computed, onMounted } from 'vue'
+import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Edit, Delete } from '@element-plus/icons-vue'
 import api from '@/api/index'
 
+const route = useRoute()
 const sysList = ref([])
 const sysSearch = ref('')
 const sysManager = ref('')
@@ -285,6 +299,28 @@ async function searchAssets() {
     assetTotal.value = data.total || 0
   } catch {} finally { searching.value = false }
 }
+// 关联去重：椒图忽略 @@IP 后缀（与后端一致）
+function normLinkKey(type, key) {
+  let k = String(key || '').trim()
+  if (type === 'qax' && k.includes('@@')) k = k.split('@@')[0].trim()
+  return k
+}
+const linkedKeySet = computed(() => {
+  const set = new Set()
+  for (const a of assets.value) {
+    if (a.asset_type === addAssetType.value) {
+      set.add(normLinkKey(a.asset_type, a.asset_key))
+    }
+  }
+  return set
+})
+function isAlreadyLinked(row) {
+  return linkedKeySet.value.has(normLinkKey(addAssetType.value, row.key))
+}
+function isRowSelectable(row) {
+  return !isAlreadyLinked(row)
+}
+
 function onAssetSelect(v) { selectedAssets.value = v }
 function onVMSelect(v) {
   selectedAssets.value = v
@@ -294,20 +330,38 @@ function onVMSelect(v) {
   }
 }
 function resetAdd() { addSearch.value=''; addLabel.value=''; addNotes.value=''; searchResults.value=[]; selectedAssets.value=[] }
+const linkSubmitting = ref(false)
 async function doLink() {
-  if (!selectedSystem.value || selectedAssets.value.length===0) return
-  const body = { assets: selectedAssets.value.map(a => ({
-    asset_type: addAssetType.value,
-    asset_key: a.key,
-    asset_label: a.role_hint || addLabel.value,
-    notes: a.remark || addNotes.value,
-  }))}
+  if (!selectedSystem.value || selectedAssets.value.length === 0 || linkSubmitting.value) return
+  const seen = new Set()
+  const assetsPayload = []
+  for (const a of selectedAssets.value) {
+    const nk = normLinkKey(addAssetType.value, a.key)
+    if (!nk || linkedKeySet.value.has(nk) || seen.has(nk)) continue
+    seen.add(nk)
+    assetsPayload.push({
+      asset_type: addAssetType.value,
+      asset_key: a.key,
+      asset_label: addLabel.value || a.role_hint || '',
+      notes: a.remark || addNotes.value,
+    })
+  }
+  if (assetsPayload.length === 0) {
+    ElMessage.warning('所选资产已关联，无需重复关联')
+    return
+  }
+  linkSubmitting.value = true
   try {
-    const { data } = await api.post(`/monitor/systems/${selectedSystem.value.id}/assets`, body)
-    ElMessage.success(data.message)
+    const { data } = await api.post(`/monitor/systems/${selectedSystem.value.id}/assets`, { assets: assetsPayload })
+    if (data.skipped > 0 && data.added === 0) ElMessage.warning(data.message)
+    else ElMessage.success(data.message)
     showAddDialog.value = false
-    selectSystem(selectedSystem.value)
-  } catch {}
+    await selectSystem(selectedSystem.value)
+  } catch (e) {
+    ElMessage.error(e.response?.data?.detail || '关联失败')
+  } finally {
+    linkSubmitting.value = false
+  }
 }
 async function clearAll() {
   await ElMessageBox.confirm(
@@ -355,7 +409,15 @@ async function doEdit() {
   } catch {}
 }
 
-onMounted(fetchSystems)
+onMounted(async () => {
+  await fetchSystems()
+  // 支持从待办任务等页面携带 system_id 直接定位并选中对应信息系统
+  const sid = Number(route.query.system_id || route.query.id || 0)
+  if (sid) {
+    const target = sysList.value.find(s => s.id === sid)
+    if (target) await selectSystem(target)
+  }
+})
 </script>
 
 <style scoped>

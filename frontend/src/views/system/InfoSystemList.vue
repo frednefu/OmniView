@@ -398,7 +398,54 @@ function resetForm(){
 }
 
 async function fetchList(){loading.value=true;try{const p={page:page.value,size:size.value,search:search.value,system_type:filterSysType.value,sub_type:filterSubType.value,manager_name:filterManager.value,owner_name:filterOwner.value,fill_type:filterFillType.value,url_status:filterUrlStatus.value,claimed:filterClaimed.value};if(sortField.value){p.sort_field=sortField.value;p.sort_order=sortOrder.value}const r=await api.get('/info-systems',{params:p});items.value=r.data.items;total.value=r.data.total}catch{}finally{loading.value=false}}
-function openCreate(){resetForm();isEdit.value=false;dlg.value=true}
+// 在部门树中查找从根到指定部门节点的路径
+function findDeptPath(nodes, id, trail = []) {
+  for (const n of (nodes || [])) {
+    const p = [...trail, n]
+    if (n.id === id) return p
+    if (n.children?.length) {
+      const r = findDeptPath(n.children, id, p)
+      if (r) return r
+    }
+  }
+  return null
+}
+
+// 获取当前用户所在二级单位（处级单位）：树路径 root -> 类别 -> 二级单位
+function getSecondLevelDept() {
+  const u = authStore.user || {}
+  const uid = u.department_id
+  if (!uid) return null
+  const path = findDeptPath(deptOptions.value, uid)
+  if (path && path.length >= 3) return path[2]
+  if (path && path.length >= 1) return path[path.length - 1]
+  return { id: uid, dwmc: u.department_name || '' }
+}
+
+async function openCreate(){
+  resetForm()
+  isEdit.value = false
+  if (!deptOptions.value.length) {
+    try { await loadDepts() } catch { /* 忽略 */ }
+  }
+  const u = authStore.user || {}
+  const secDept = getSecondLevelDept()
+  // 自动带入当前账号基本信息
+  form.org_name = '东北林业大学'
+  if (secDept) {
+    form.dept_id = secDept.id
+    form.dept_name = secDept.dwmc || secDept.label || ''
+  }
+  form.contact = u.name || u.username || ''
+  form.contact_phone = u.phone || u.mobile || ''
+  if (u.name || u.username) {
+    form.manager_name = u.name || u.username
+    form.manager_gh = u.gh || u.username || ''
+    managerOptions.value = [{ id: u.id, name: form.manager_name, gh: form.manager_gh, username: u.username || '' }]
+    managerSelected.value = u.id
+  }
+  dlg.value = true
+}
 function openEdit(r){
   resetForm()  // 先清空所有字段，防止上次编辑/新建的残留数据泄漏
   editId.value=r.id; isEdit.value=true

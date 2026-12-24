@@ -71,9 +71,13 @@ async function handleLogin() {
   const valid = await formRef.value.validate().catch(() => false)
   if (!valid) return
   loading.value = true
+  errorMsg.value = ''
   try {
     await authStore.login(form.username, form.password)
     router.push('/dashboard')
+  } catch (e) {
+    const detail = e.response?.data?.detail
+    errorMsg.value = typeof detail === 'string' && detail ? detail : '登录失败，请检查用户名或密码'
   } finally {
     loading.value = false
   }

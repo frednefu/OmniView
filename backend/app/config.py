@@ -11,6 +11,10 @@ class Settings(BaseSettings):
     timezone: str = "Asia/Shanghai"
     cas_server_url: str = "https://cas.nefu.edu.cn/authserver"
     cas_service_url: str = "https://ov.nefu.edu.cn/api/auth/cas/callback"
+    # 虚拟机本地备注加密密钥文件（服务器本地配置，生产挂载 /u01/omniview/secrets -> /data/secrets:ro）
+    local_remark_key_file: str = "/data/secrets/local_remark.key"
+    # 允许跨域来源（逗号分隔）；默认不开启跨域（前端通过同源 nginx 代理访问 /api）
+    cors_origins: str = ""
 
     model_config = {
         "env_file": ".env",

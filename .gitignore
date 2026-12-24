@@ -21,6 +21,10 @@ config.json
 .env.local
 .env.production
 
+# 本地密钥文件（虚拟机本地备注加密密钥等，只存服务器本地）
+secrets/
+*.key
+
 # Docker
 mysql_data/
 backup_data/

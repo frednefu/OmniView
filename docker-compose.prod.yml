@@ -1,7 +1,7 @@
 # OmniView 生产部署（含 Worker 节点）
 # 部署目录：/u01/omniview
 # 启动：docker compose -f docker-compose.prod.yml up -d --build
-# 宿主机端口均避开服务器已有服务：5173 / 127.0.0.1:18000 / 127.0.0.1:13309 / 127.0.0.1:16382
+# 安全：仅 frontend 服务端口暴露到宿主机；mysql / redis / backend 仅在内部网络通过服务名互联，不映射宿主机端口
 name: omniview
 
 x-worker-base: &worker-base
@@ -42,8 +42,6 @@ services:
       MYSQL_USER: ipam
       MYSQL_PASSWORD: ${MYSQL_PASSWORD}
       TZ: Asia/Shanghai
-    ports:
-      - "127.0.0.1:${MYSQL_HOST_PORT:-13309}:3306"
     volumes:
       - mysql_data:/var/lib/mysql
     healthcheck:
@@ -61,8 +59,6 @@ services:
     command: redis-server --requirepass ${REDIS_PASSWORD}
     environment:
       REDISCLI_AUTH: ${REDIS_PASSWORD}
-    ports:
-      - "127.0.0.1:${REDIS_HOST_PORT:-16382}:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -93,12 +89,13 @@ services:
       WORKER_TOKEN: ${WORKER_TOKEN}
       OMNIVIEW_VERSION: ${OMNIVIEW_VERSION:-1.22.3}
       TZ: Asia/Shanghai
-    ports:
-      - "127.0.0.1:${BACKEND_HOST_PORT:-18000}:8000"
+      # 虚拟机本地备注加密密钥（宿主机 /u01/omniview/secrets/local_remark.key，只读挂载）
+      LOCAL_REMARK_KEY_FILE: /data/secrets/local_remark.key
     volumes:
       - ./switchReader:/app/switchReader:ro
       - ./data/uploads:/app/uploads
       - ./data/backup:/data/backup
+      - ./secrets:/data/secrets:ro
       - /var/run/docker.sock:/var/run/docker.sock:ro
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]

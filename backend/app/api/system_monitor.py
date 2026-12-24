@@ -345,6 +345,14 @@ def _fill_status(item: dict, db: Session):
 # 端点 3: 批量关联资产
 # ══════════════════════════════════════════════════════════════════
 
+def _norm_link_key(asset_type: str, key: str) -> str:
+    """关联去重用的规范化标识：去除首尾空白；椒图忽略 @@IP 后缀。"""
+    k = (key or "").strip()
+    if asset_type == "qax" and "@@" in k:
+        k = k.split("@@")[0].strip()
+    return k
+
+
 @router.post("/systems/{system_id}/assets")
 def link_assets(
     system_id: int,
@@ -353,19 +361,29 @@ def link_assets(
     current_user=Depends(get_current_user),
 ):
     added = 0
+    skipped = 0
     vm_names = set()
+
+    # 已有关联（按规范化资产标识去重，椒图忽略 @@IP 后缀）
+    existing = db.query(SystemAssetLink).filter(
+        SystemAssetLink.info_system_id == system_id
+    ).all()
+    seen = {(l.asset_type, _norm_link_key(l.asset_type, l.asset_key)) for l in existing}
+
     for a in body.assets:
-        exists = db.query(SystemAssetLink).filter(
-            SystemAssetLink.info_system_id == system_id,
-            SystemAssetLink.asset_type == a.asset_type,
-            SystemAssetLink.asset_key == a.asset_key,
-        ).first()
-        if exists:
+        ak = (a.asset_key or "").strip()
+        nk = _norm_link_key(a.asset_type, ak)
+        if not nk:
             continue
+        dedup_key = (a.asset_type, nk)
+        if dedup_key in seen:
+            skipped += 1
+            continue
+        seen.add(dedup_key)
         link = SystemAssetLink(
             info_system_id=system_id,
             asset_type=a.asset_type,
-            asset_key=a.asset_key,
+            asset_key=ak,
             asset_label=a.asset_label,
             notes=a.notes,
             created_by=current_user.id,
@@ -373,28 +391,23 @@ def link_assets(
         db.add(link)
         added += 1
         if a.asset_type == "vm":
-            vm_names.add(a.asset_key)
+            vm_names.add(ak)
 
-    # VM 自动关联备用和椒图
+    # VM 自动关联备份和椒图（已存在则跳过）
     for vm_name in vm_names:
         vm = db.query(VMInventory).filter(VMInventory.vm_name == vm_name).first()
         if not vm:
             continue
         # 备份
-        for b in db.query(DingJiaBackupRecord).filter(DingJiaBackupRecord.vm_name == vm_name).all():
-            ek = (system_id, "backup", vm_name)
-            exists = db.query(SystemAssetLink).filter(
-                SystemAssetLink.info_system_id == system_id,
-                SystemAssetLink.asset_type == "backup",
-                SystemAssetLink.asset_key == vm_name,
-            ).first()
-            if not exists:
+        if db.query(DingJiaBackupRecord).filter(DingJiaBackupRecord.vm_name == vm_name).first():
+            bk = ("backup", _norm_link_key("backup", vm_name))
+            if bk not in seen:
+                seen.add(bk)
                 db.add(SystemAssetLink(
                     info_system_id=system_id, asset_type="backup", asset_key=vm_name,
                     asset_label="备份", created_by=current_user.id,
                 ))
                 added += 1
-            break  # 一个VM只加一条备份
         # 椒图
         if vm.ip_address:
             for ip in vm.ip_address.split(","):
@@ -405,12 +418,9 @@ def link_assets(
                     (QianXinServer.ipv4 == ip) | (QianXinServer.intranet_ip == ip)
                 ).all():
                     qk = (q.machine_name or q.ipv4 or "") + "@@" + ip
-                    exists = db.query(SystemAssetLink).filter(
-                        SystemAssetLink.info_system_id == system_id,
-                        SystemAssetLink.asset_type == "qax",
-                        SystemAssetLink.asset_key == qk,
-                    ).first()
-                    if not exists:
+                    qn = ("qax", _norm_link_key("qax", qk))
+                    if qn not in seen:
+                        seen.add(qn)
                         db.add(SystemAssetLink(
                             info_system_id=system_id, asset_type="qax", asset_key=qk,
                             asset_label="安全", created_by=current_user.id,
@@ -419,7 +429,10 @@ def link_assets(
                     break  # 一台VM只加一条椒图
 
     db.commit()
-    return {"added": added, "message": f"成功关联 {added} 个资产"}
+    msg = f"成功关联 {added} 个资产"
+    if skipped:
+        msg += f"，跳过 {skipped} 个已关联资产"
+    return {"added": added, "skipped": skipped, "message": msg}
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -880,22 +893,24 @@ def auto_link_assets(
 
     added = 0
     seen = set()
+    # 按规范化标识去重（避免 qax 的 machine@@ip 与 machine 形式重复关联）
+    seen_norm = {
+        (l.asset_type, _norm_link_key(l.asset_type, l.asset_key))
+        for l in db.query(SystemAssetLink).filter(
+            SystemAssetLink.info_system_id == system_id
+        ).all()
+    }
 
     def _link(at: str, ak: str, label: str = "", notes: str = ""):
         nonlocal added
         if not ak:
             return
         key = (at, ak)
-        if key in seen:
+        norm_key = (at, _norm_link_key(at, ak))
+        if key in seen or norm_key in seen_norm:
             return
         seen.add(key)
-        exists = db.query(SystemAssetLink).filter(
-            SystemAssetLink.info_system_id == system_id,
-            SystemAssetLink.asset_type == at,
-            SystemAssetLink.asset_key == ak,
-        ).first()
-        if exists:
-            return
+        seen_norm.add(norm_key)
         db.add(SystemAssetLink(
             info_system_id=system_id, asset_type=at, asset_key=ak,
             asset_label=label, notes=notes, created_by=current_user.id,

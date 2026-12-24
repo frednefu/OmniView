@@ -31,6 +31,7 @@ from app.models.subnet_hidden import SubnetHidden
 from app.api.router import api_router
 from app.services.scheduler_service import start_scheduler, shutdown_scheduler
 from app.version import get_version
+from app.config import settings
 
 
 def _drop_created_by_fk():
@@ -101,6 +102,28 @@ async def lifespan(app: FastAPI):
     except Exception:
         pass
     _migrate_columns("qax_devices", [("last_alert_count", "INTEGER DEFAULT 0")])
+    _migrate_columns("asset_inventory", [("local_remark", "TEXT")])
+    # 资产关联唯一索引：防止同一系统重复关联同一资产（先清理历史重复）
+    try:
+        _idx_names = {i.get("name") for i in inspect(engine).get_indexes("system_asset_links")}
+        if "uq_system_asset_link" not in _idx_names:
+            with engine.connect() as _conn:
+                try:
+                    _conn.execute(text(
+                        "DELETE a FROM system_asset_links a "
+                        "JOIN system_asset_links b ON a.info_system_id=b.info_system_id "
+                        "AND a.asset_type=b.asset_type AND a.asset_key=b.asset_key AND a.id>b.id"
+                    ))
+                    _conn.commit()
+                except Exception:
+                    _conn.rollback()
+                _conn.execute(text(
+                    "CREATE UNIQUE INDEX uq_system_asset_link "
+                    "ON system_asset_links (info_system_id, asset_type, asset_key)"
+                ))
+                _conn.commit()
+    except Exception:
+        pass
     _migrate_columns("datastores", [("mounted_host_count", "INTEGER DEFAULT 0"), ("storage_type", "VARCHAR(16) DEFAULT ''")])
     _migrate_columns("switches", [
         ("last_scan_status", "VARCHAR(16)"),
@@ -242,13 +265,16 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="OmniView API", version=get_version(), lifespan=lifespan)
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# 安全：默认不开启跨域（前端与 /api 同源经 nginx 代理）；如需跨域通过 CORS_ORIGINS 显式配置白名单
+_cors_origins = [o.strip() for o in (settings.cors_origins or "").split(",") if o.strip()]
+if _cors_origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=_cors_origins,
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type"],
+    )
 
 # 操作日志中间件 — 记录所有 API 调用
 @app.middleware("http")

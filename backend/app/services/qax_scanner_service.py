@@ -114,6 +114,15 @@ class QianXinClient:
             {"machineUuid": machine_uuid},
         )
 
+    def get_server_hardware(self, machine_uuid: str) -> dict:
+        """获取服务器硬件配置（操作系统、CPU、内存、磁盘等）。"""
+        res = self._post(
+            "/api/assetSrv/machineController/searchMachineUuidHardware",
+            {"machineUuid": machine_uuid},
+        )
+        data = res.get("data")
+        return data if isinstance(data, dict) else {}
+
     # ── 告警信息（威胁总览-威胁列表） ──
 
     def get_threat_list(self, page: int = 1, size: int = 500,
@@ -350,7 +359,12 @@ async def _run_qax_scan_async(device_id: int, scan_log_id: int | None = None):
                 ports = await loop.run_in_executor(None, client.get_server_ports, machine_uuid)
                 procs = await loop.run_in_executor(None, client.get_server_processes, machine_uuid)
                 sw_list = await loop.run_in_executor(None, client.get_server_software, machine_uuid)
-                _write_qax_server_details(device_id, server_id, ports, procs, sw_list)
+                hardware = {}
+                try:
+                    hardware = await loop.run_in_executor(None, client.get_server_hardware, machine_uuid) or {}
+                except Exception as hw_err:
+                    logger.warning("采集椒图硬件信息失败 server=%s: %s", machine_name, hw_err)
+                _write_qax_server_details(device_id, server_id, ports, procs, sw_list, hardware)
                 total_ports += len(ports)
                 total_procs += len(procs)
                 total_sw += len(sw_list)
@@ -520,7 +534,7 @@ def _write_qax_servers(device_id: int, servers: list) -> dict:
                 ipv4=s.get("ipv4") or s.get("intranetIp") or "",
                 intranet_ip=s.get("intranetIp") or "",
                 ipv6=s.get("ipv6") or "",
-                operation_system=s.get("operationSystem", ""),
+                operation_system=s.get("operatingSystem") or s.get("operationSystem") or "",
                 kernel_version=s.get("kernelVersion", ""),
                 cpu=s.get("cpu") or s.get("cpuInfo", ""),
                 memory=s.get("memory") or s.get("memoryGb", ""),
@@ -551,9 +565,25 @@ def _write_qax_servers(device_id: int, servers: list) -> dict:
     return server_map
 
 
+def _format_bytes(num) -> str:
+    """字节数格式化为可读容量字符串。"""
+    try:
+        val = float(num)
+    except (TypeError, ValueError):
+        return ""
+    if val <= 0:
+        return ""
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if val < 1024 or unit == "TB":
+            return f"{val:.2f}{unit}"
+        val /= 1024
+    return ""
+
+
 def _write_qax_server_details(device_id: int, server_id: int,
-                               ports: list, processes: list, software_list: list):
-    """写入单台服务器的端口/进程/软件详情（独立短事务）。"""
+                               ports: list, processes: list, software_list: list,
+                               hardware: dict | None = None):
+    """写入单台服务器的端口/进程/软件详情，并回写资产计数与硬件配置（独立短事务）。"""
     db = SessionLocal()
     try:
         db.query(QianXinPort).filter(QianXinPort.server_id == server_id).delete(synchronize_session=False)
@@ -585,6 +615,25 @@ def _write_qax_server_details(device_id: int, server_id: int,
                 version=str(sw.get("version", "")),
                 install_path=str(sw.get("installPath", "")),
             ))
+        # 列表接口不返回资产计数/CPU/内存/磁盘，这里按实际采集详情回写
+        srv = db.query(QianXinServer).get(server_id)
+        if srv:
+            srv.port_count = len(ports)
+            srv.process_count = len(processes)
+            srv.software_count = len(software_list)
+            if hardware:
+                hw_os = hardware.get("operatingSystem") or hardware.get("operationSystem")
+                if hw_os:
+                    srv.operation_system = str(hw_os)[:255]
+                hw_cpu = hardware.get("cpu")
+                if hw_cpu:
+                    srv.cpu = str(hw_cpu)[:128]
+                hw_mem = hardware.get("memorySizeStr") or _format_bytes(hardware.get("memorySize"))
+                if hw_mem:
+                    srv.memory = str(hw_mem)[:32]
+                hw_disk = hardware.get("diskSizeStr") or _format_bytes(hardware.get("diskSize"))
+                if hw_disk:
+                    srv.disk_size_str = str(hw_disk)[:64]
         db.commit()
     except Exception:
         db.rollback()

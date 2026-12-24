@@ -304,6 +304,17 @@ npm install
 npm run dev
 ```
 
+### 本地备注加密配置
+
+虚拟机安全详情页的「本地备注」可由虚拟机管理员（认领人）和系统管理员编辑，使用 Fernet 加密后存入 `asset_inventory.local_remark`（数据库直接读取为密文）。密钥文件保存在服务器本地：
+
+- 宿主机目录：`/u01/omniview/secrets/`
+- 密钥文件：`/u01/omniview/secrets/local_remark.key`
+- 容器内挂载：`/data/secrets/local_remark.key`（只读，`docker-compose.prod.yml` 中 `./secrets:/data/secrets:ro`）
+- 环境变量：`LOCAL_REMARK_KEY_FILE=/data/secrets/local_remark.key`
+
+详细生成方法、权限与运维注意事项见 `docs/本地备注加密配置说明.md`。
+
 ### 项目结构
 
 ```

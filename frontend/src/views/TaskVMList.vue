@@ -85,9 +85,10 @@
             <span v-else class="sub-text">0</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="100" fixed="right">
+        <el-table-column label="操作" width="190" fixed="right">
           <template #default="{ row }">
-            <el-button link type="primary" size="small" @click="goDetail(row.vm_name)">安全详情</el-button>
+            <el-button type="primary" size="small" @click="goDetail(row.vm_name)">安全详情</el-button>
+            <el-button type="warning" size="small" @click="revokeRow(row)">撤销认领</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -103,7 +104,8 @@
 import { ref, onMounted, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { ArrowLeft } from '@element-plus/icons-vue'
-import { getMyVMs } from '@/api/task-overview'
+import { getMyVMs, revokeMyVM } from '@/api/task-overview'
+import { ElMessage, ElMessageBox } from 'element-plus'
 
 const router = useRouter()
 const route = useRoute()
@@ -144,6 +146,19 @@ function doSearch() {
   page.value = 1
   fetchList()
 }
+async function revokeRow(row) {
+  try {
+    await ElMessageBox.confirm(`确定撤销认领虚拟机「${row.vm_name}」？撤销后将清空该虚拟机的负责人，并恢复为未认领状态。`, '撤销认领确认', { type: 'warning', confirmButtonText: '确定撤销', cancelButtonText: '取消' })
+  } catch { return }
+  try {
+    const res = await revokeMyVM(row.vm_id)
+    ElMessage.success(res.message || '已撤销认领')
+    await fetchList()
+  } catch (e) {
+    ElMessage.error(e.response?.data?.detail || '撤销失败')
+  }
+}
+
 function goDetail(name) {
   router.push({ path: '/task-overview/vm', query: { name } })
 }

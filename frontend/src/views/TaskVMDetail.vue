@@ -34,6 +34,13 @@
                 <el-descriptions-item label="资源池" :span="2">{{ vm.resource_pool || '-' }}</el-descriptions-item>
                 <el-descriptions-item label="文件夹" :span="2">{{ vm.vm_folder || '-' }}</el-descriptions-item>
                 <el-descriptions-item label="备注" :span="2">{{ (vm.remark || '').trim() || '-' }}</el-descriptions-item>
+                <el-descriptions-item label="本地备注" :span="2">
+                  <div class="local-remark-row">
+                    <span class="local-remark-text">{{ vm.local_remark || '-' }}</span>
+                    <el-tag v-if="vm.local_remark" size="small" type="info" effect="plain">已加密存储</el-tag>
+                    <el-button v-if="vm.can_edit_local_remark" link type="primary" size="small" @click="openLocalRemarkEdit">编辑</el-button>
+                  </div>
+                </el-descriptions-item>
               </el-descriptions>
             </div>
           </el-col>
@@ -71,7 +78,16 @@
                   <div class="kv"><span>磁盘</span><b>{{ srv.disk_size_str || '-' }}</b></div>
                   <div class="kv"><span>服务器 IP</span><b>{{ srv.ipv4 || '-' }}</b></div>
                   <div class="kv"><span>所属分组</span><b>{{ srv.machine_group || '-' }}</b></div>
-                  <div class="kv"><span>资产统计</span><b>端口 {{ srv.port_count }} / 进程 {{ srv.process_count }} / 软件 {{ srv.software_count }}</b></div>
+                  <div class="kv">
+                    <span>资产统计</span>
+                    <b class="asset-links">
+                      <el-link type="primary" :underline="false" @click="openAssetDialog('ports')">端口 {{ srv.port_count }}</el-link>
+                      <span class="sep">/</span>
+                      <el-link type="primary" :underline="false" @click="openAssetDialog('processes')">进程 {{ srv.process_count }}</el-link>
+                      <span class="sep">/</span>
+                      <el-link type="primary" :underline="false" @click="openAssetDialog('software')">软件 {{ srv.software_count }}</el-link>
+                    </b>
+                  </div>
                   <div class="kv"><span>椒图设备</span><b>{{ srv.device_name }}</b></div>
                 </div>
               </template>
@@ -161,6 +177,52 @@
       <el-empty v-else-if="!loading" description="未找到该虚拟机或无权查看" />
     </div>
 
+    <el-dialog v-model="assetDialog.visible" :title="assetDialog.title" width="860px" destroy-on-close @closed="onAssetDialogClosed">
+      <div class="filter-bar">
+        <el-input v-model="assetDialog.search" :placeholder="assetSearchPlaceholder" clearable style="width:280px"
+          @keyup.enter="searchAssets" @clear="searchAssets" />
+        <el-button type="primary" @click="searchAssets">查询</el-button>
+        <span class="asset-total">共 {{ assetDialog.total }} 条</span>
+      </div>
+      <el-table :data="assetDialog.items" v-loading="assetDialog.loading" stripe size="small" max-height="420">
+        <template #empty><el-empty description="暂无数据" :image-size="50" /></template>
+        <template v-if="assetDialog.kind === 'ports'">
+          <el-table-column prop="port" label="端口" width="100" sortable />
+          <el-table-column prop="protocol" label="协议" width="90" />
+          <el-table-column prop="process_name" label="进程名" min-width="160" show-overflow-tooltip />
+          <el-table-column prop="start_user" label="启动用户" width="120" show-overflow-tooltip />
+          <el-table-column prop="process_version" label="进程版本" width="130" show-overflow-tooltip />
+        </template>
+        <template v-else-if="assetDialog.kind === 'processes'">
+          <el-table-column prop="process_name" label="进程名" min-width="180" show-overflow-tooltip />
+          <el-table-column prop="pid" label="PID" width="90" />
+          <el-table-column prop="start_user" label="启动用户" width="120" show-overflow-tooltip />
+          <el-table-column prop="cpu_percent" label="CPU%" width="80" />
+          <el-table-column prop="mem_percent" label="内存%" width="80" />
+        </template>
+        <template v-else>
+          <el-table-column prop="software_name" label="软件名" min-width="180" show-overflow-tooltip />
+          <el-table-column prop="version" label="版本" width="140" show-overflow-tooltip />
+          <el-table-column prop="install_path" label="安装路径" min-width="260" show-overflow-tooltip />
+        </template>
+      </el-table>
+      <div class="pagination-wrap" v-if="assetDialog.total > 0">
+        <el-pagination v-model:current-page="assetDialog.page" :page-size="assetDialog.size" :total="assetDialog.total"
+          layout="total, prev, pager, next" @current-change="fetchAssetList" />
+      </div>
+    </el-dialog>
+
+    <el-dialog v-model="localRemarkVisible" title="编辑本地备注" width="520px">
+      <el-alert type="info" :closable="false" show-icon style="margin-bottom:12px"
+        title="本地备注可由虚拟机管理员（认领人）和系统管理员维护；保存时自动清理多余空格/空行并剔除与「备注」字段重复的内容，加密后存入数据库。" />
+      <el-input v-model="localRemarkText" type="textarea" :rows="6" maxlength="2000" show-word-limit
+        placeholder="请输入本地备注内容..." />
+      <template #footer>
+        <el-button @click="localRemarkVisible = false">取消</el-button>
+        <el-button type="primary" :loading="savingLocalRemark" @click="saveLocalRemark">保存</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="detailVisible" title="告警详情" width="760px" destroy-on-close>
       <template v-if="detailRow">
         <el-descriptions :column="2" border size="small" style="margin-bottom:12px">
@@ -184,13 +246,44 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, reactive, computed, onMounted, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { ArrowLeft, Right, Monitor, FolderOpened, CircleCheck } from '@element-plus/icons-vue'
-import { getMyVMDetail } from '@/api/task-overview'
+import { ElMessage } from 'element-plus'
+import { useAuthStore } from '@/store/auth'
+import { getMyVMDetail, getMyVMAssets, updateVMLocalRemark } from '@/api/task-overview'
 
 const router = useRouter()
 const route = useRoute()
+const authStore = useAuthStore()
+
+// 本地备注（管理员编辑，加密存储）
+const localRemarkVisible = ref(false)
+const localRemarkText = ref('')
+const savingLocalRemark = ref(false)
+
+function openLocalRemarkEdit() {
+  localRemarkText.value = vm.value?.local_remark || ''
+  localRemarkVisible.value = true
+}
+
+async function saveLocalRemark() {
+  if (!vmName.value) return
+  savingLocalRemark.value = true
+  try {
+    const res = await updateVMLocalRemark({
+      vm_name: vmName.value,
+      local_remark: localRemarkText.value || '',
+    })
+    if (vm.value) vm.value.local_remark = res.local_remark || ''
+    ElMessage.success(res.message || '本地备注已保存')
+    localRemarkVisible.value = false
+  } catch (e) {
+    ElMessage.error(e.response?.data?.detail || '保存失败')
+  } finally {
+    savingLocalRemark.value = false
+  }
+}
 const vmName = computed(() => route.query.name || '')
 
 const loading = ref(false)
@@ -209,6 +302,55 @@ const alertDealStatus = ref(null)
 
 const detailVisible = ref(false)
 const detailRow = ref(null)
+
+const ASSET_TITLES = { ports: '开放端口', processes: '运行进程', software: '已安装软件' }
+const assetDialog = reactive({
+  visible: false, kind: 'ports', title: '', items: [], total: 0,
+  page: 1, size: 20, search: '', loading: false,
+})
+const assetSearchPlaceholder = computed(() => {
+  if (assetDialog.kind === 'ports') return '搜索端口、进程名、启动用户...'
+  if (assetDialog.kind === 'processes') return '搜索进程名、PID、启动用户...'
+  return '搜索软件名、版本、安装路径...'
+})
+
+function openAssetDialog(kind) {
+  assetDialog.kind = kind
+  assetDialog.title = `${vmName.value} - ${ASSET_TITLES[kind]}`
+  assetDialog.items = []
+  assetDialog.total = 0
+  assetDialog.page = 1
+  assetDialog.search = ''
+  assetDialog.visible = true
+  fetchAssetList()
+}
+
+async function fetchAssetList() {
+  assetDialog.loading = true
+  try {
+    const res = await getMyVMAssets({
+      vm_name: vmName.value, kind: assetDialog.kind,
+      page: assetDialog.page, size: assetDialog.size, search: assetDialog.search,
+    })
+    assetDialog.items = res.items || []
+    assetDialog.total = res.total || 0
+  } catch {
+    assetDialog.items = []
+    assetDialog.total = 0
+  } finally {
+    assetDialog.loading = false
+  }
+}
+
+function searchAssets() {
+  assetDialog.page = 1
+  fetchAssetList()
+}
+
+function onAssetDialogClosed() {
+  assetDialog.items = []
+  assetDialog.total = 0
+}
 
 const LEVEL_LABELS = {
   CRITICAL_RISK: '严重',
@@ -317,6 +459,11 @@ watch(() => route.query.name, (n, o) => { if (n !== o) onQueryChange() })
 .kv { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; padding: 4px 0; border-bottom: 1px dashed var(--color-border); }
 .kv span { color: var(--color-text-secondary); white-space: nowrap; }
 .kv b { font-weight: 500; text-align: right; word-break: break-all; }
+.asset-links { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+.local-remark-row { display: flex; align-items: flex-start; gap: 8px; flex-wrap: wrap; }
+.local-remark-text { white-space: pre-wrap; word-break: break-all; flex: 1; min-width: 120px; }
+.asset-links .sep { color: #c0c4cc; }
+.asset-total { font-size: 12px; color: #909399; align-self: center; }
 .qax-srv + .qax-srv { margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--color-border); }
 .section-title { font-size: 15px; font-weight: 600; margin: 16px 0 12px; padding-left: 10px; border-left: 3px solid var(--color-primary); }
 .section-sub { font-size: 12px; font-weight: 400; color: var(--color-text-secondary); margin-left: 8px; }

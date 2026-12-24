@@ -19,7 +19,8 @@ def get_task_overview(
     is_admin = current_user.role == UserRole.admin
     is_dept_admin = current_user.role == UserRole.dept_admin
     uid = current_user.id
-    gh = current_user.gh or ""
+    # 用于 SQL 字面量拼接前转义（防 SQL 注入）
+    gh = (current_user.gh or "").replace("\\", "\\\\").replace("'", "''")
     did = current_user.department_id
 
     result = {}

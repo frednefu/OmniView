@@ -37,6 +37,11 @@ api.interceptors.response.use(
   },
   (err) => {
     if (err.response?.status === 401) {
+      // 登录接口返回 401 表示用户名或密码错误，交由登录页展示具体提示，不当做登录过期
+      const reqUrl = err.config?.url || ''
+      if (reqUrl.includes('/auth/login')) {
+        return Promise.reject(err)
+      }
       localStorage.removeItem('token')
       localStorage.removeItem('user')
       router.push('/login')
