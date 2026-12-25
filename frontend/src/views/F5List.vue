@@ -2,23 +2,23 @@
   <div class="f5-list">
     <div class="page-header">
       <h2>F5 管理</h2>
-      <div class="header-actions" v-if="authStore.can('f5','edit')">
-        <el-dropdown trigger="click">
+      <div class="header-actions">
+        <el-dropdown v-if="authStore.can('f5','view') || authStore.can('f5','delete')" trigger="click">
           <el-button type="warning" plain>
             批量操作<el-icon class="el-icon--right"><ArrowDown /></el-icon>
           </el-button>
           <template #dropdown>
             <el-dropdown-menu>
-              <el-dropdown-item @click="handleScanAll">
+              <el-dropdown-item v-if="authStore.can('f5','view')" @click="handleScanAll">
                 <el-icon><Refresh /></el-icon>全部扫描
               </el-dropdown-item>
-              <el-dropdown-item @click="handleDeleteAll" divided>
+              <el-dropdown-item v-if="authStore.can('f5','delete')" @click="handleDeleteAll" divided>
                 <span style="color: #f56c6c;"><el-icon><Delete /></el-icon>全部删除</span>
               </el-dropdown-item>
             </el-dropdown-menu>
           </template>
         </el-dropdown>
-        <el-button type="primary" @click="openCreate">
+        <el-button v-if="authStore.can('f5','edit')" type="primary" @click="openCreate">
           <el-icon><Plus /></el-icon>添加 F5
         </el-button>
       </div>
@@ -65,19 +65,19 @@
         <el-table-column label="操作" width="180" fixed="right">
           <template #default="{ row }">
             <el-button size="small" @click="$router.push(`/f5/${row.id}`)">详情</el-button>
-            <el-dropdown v-if="authStore.can('f5','edit')" trigger="click" @command="(cmd) => handleCommand(cmd, row)">
+            <el-dropdown v-if="authStore.can('f5','view') || authStore.can('f5','edit') || authStore.can('f5','delete')" trigger="click" @command="(cmd) => handleCommand(cmd, row)">
               <el-button size="small">
                 更多<el-icon class="el-icon--right"><ArrowDown /></el-icon>
               </el-button>
               <template #dropdown>
                 <el-dropdown-menu>
-                  <el-dropdown-item command="scan">
+                  <el-dropdown-item v-if="authStore.can('f5','view')" command="scan">
                     <el-icon><Refresh /></el-icon>扫描
                   </el-dropdown-item>
-                  <el-dropdown-item command="edit">
+                  <el-dropdown-item v-if="authStore.can('f5','edit')" command="edit">
                     <el-icon><Edit /></el-icon>编辑
                   </el-dropdown-item>
-                  <el-dropdown-item command="delete" divided>
+                  <el-dropdown-item v-if="authStore.can('f5','delete')" command="delete" divided>
                     <span style="color: #f56c6c;"><el-icon><Delete /></el-icon>删除</span>
                   </el-dropdown-item>
                 </el-dropdown-menu>

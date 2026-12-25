@@ -415,7 +415,11 @@ async def rbac_permission_middleware(request: Request, call_next):
                         request.state.active_role_code = role.code
                 if key:
                     perms = get_effective_permissions(db, user)
+                    # 扫描 / IP扫描 / 取消扫描等扫描类操作：具备查看权限即可发起
+                    _scan_suffixes = ("/scan", "/scan-all", "/ip-scan", "/cancel-scan", "/cancel-ip-scan")
                     if method in ("GET", "HEAD", "OPTIONS"):
+                        action = "view"
+                    elif method == "POST" and path.rstrip("/").endswith(_scan_suffixes):
                         action = "view"
                     elif method == "DELETE" or (
                         method == "POST" and any(seg in path for seg in ("/batch-delete", "/delete", "/reset-all", "/clear-all"))
@@ -424,10 +428,15 @@ async def rbac_permission_middleware(request: Request, call_next):
                     else:
                         action = "edit"
                     p = perms.get(key)
-                    if action == "delete":
-                        # 删除操作必须同时具备编辑权限（无编辑权限只能查询）
-                        allowed = bool(p and p.get("delete") and p.get("edit"))
+                    # 扫描监控/任务日志查看：具备扫描日志、扫描监控任一查看权限，或任一功能模块查看权限即可
+                    if key == "scan_logs" and action == "view":
+                        _scan_view_keys = (
+                            "scan_logs", "scan_monitor", "switches", "vcenters", "f5",
+                            "zdns", "qax", "dingjia",
+                        )
+                        allowed = any(bool((perms.get(_k) or {}).get("view")) for _k in _scan_view_keys)
                     else:
+                        # 查看 / 编辑 / 删除三项权限相互独立，按对应权限校验
                         allowed = bool(p and p.get(action))
                     request.state.rbac_allowed = allowed
                     request.state.rbac_key = key

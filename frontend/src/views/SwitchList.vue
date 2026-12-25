@@ -2,35 +2,37 @@
   <div class="switch-list">
     <div class="page-header">
       <h2>交换机管理</h2>
-      <div class="header-actions" v-if="authStore.can('switches','edit')">
-        <el-button @click="downloadTemplate">
-          <el-icon><Download /></el-icon>下载模板
-        </el-button>
-        <el-upload
-          :show-file-list="false"
-          :before-upload="handleImport"
-          accept=".xlsx,.xls,.csv"
-        >
-          <el-button>
-            <el-icon><Upload /></el-icon>批量导入
+      <div class="header-actions">
+        <template v-if="authStore.can('switches','edit')">
+          <el-button @click="downloadTemplate">
+            <el-icon><Download /></el-icon>下载模板
           </el-button>
-        </el-upload>
-        <el-dropdown trigger="click">
+          <el-upload
+            :show-file-list="false"
+            :before-upload="handleImport"
+            accept=".xlsx,.xls,.csv"
+          >
+            <el-button>
+              <el-icon><Upload /></el-icon>批量导入
+            </el-button>
+          </el-upload>
+        </template>
+        <el-dropdown v-if="authStore.can('switches','view') || authStore.can('switches','delete')" trigger="click">
           <el-button type="warning" plain>
             批量操作<el-icon class="el-icon--right"><ArrowDown /></el-icon>
           </el-button>
           <template #dropdown>
             <el-dropdown-menu>
-              <el-dropdown-item @click="handleScanAll">
+              <el-dropdown-item v-if="authStore.can('switches','view')" @click="handleScanAll">
                 <el-icon><Refresh /></el-icon>全部扫描
               </el-dropdown-item>
-              <el-dropdown-item @click="handleDeleteAll" divided>
+              <el-dropdown-item v-if="authStore.can('switches','delete')" @click="handleDeleteAll" divided>
                 <span style="color: #f56c6c;"><el-icon><Delete /></el-icon>全部删除</span>
               </el-dropdown-item>
             </el-dropdown-menu>
           </template>
         </el-dropdown>
-        <el-button type="primary" @click="openCreate">
+        <el-button v-if="authStore.can('switches','edit')" type="primary" @click="openCreate">
           <el-icon><Plus /></el-icon>添加交换机
         </el-button>
       </div>
@@ -86,19 +88,19 @@
         <el-table-column label="操作" width="180" fixed="right">
           <template #default="{ row }">
             <el-button size="small" @click="$router.push(`/switches/${row.id}`)">详情</el-button>
-            <el-dropdown v-if="authStore.can('switches','edit')" trigger="click" @command="(cmd) => handleCommand(cmd, row)">
+            <el-dropdown v-if="authStore.can('switches','view') || authStore.can('switches','edit') || authStore.can('switches','delete')" trigger="click" @command="(cmd) => handleCommand(cmd, row)">
               <el-button size="small">
                 更多<el-icon class="el-icon--right"><ArrowDown /></el-icon>
               </el-button>
               <template #dropdown>
                 <el-dropdown-menu>
-                  <el-dropdown-item command="scan">
+                  <el-dropdown-item v-if="authStore.can('switches','view')" command="scan">
                     <el-icon><Refresh /></el-icon>扫描
                   </el-dropdown-item>
-                  <el-dropdown-item command="edit">
+                  <el-dropdown-item v-if="authStore.can('switches','edit')" command="edit">
                     <el-icon><Edit /></el-icon>编辑
                   </el-dropdown-item>
-                  <el-dropdown-item command="delete" divided>
+                  <el-dropdown-item v-if="authStore.can('switches','delete')" command="delete" divided>
                     <span style="color: #f56c6c;"><el-icon><Delete /></el-icon>删除</span>
                   </el-dropdown-item>
                 </el-dropdown-menu>

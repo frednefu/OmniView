@@ -10,7 +10,7 @@
       </div>
       <div class="header-right">
         <el-button
-          v-if="items.length > 0"
+          v-if="items.length > 0 && authStore.can('scan_logs','delete')"
           size="small"
           type="danger"
           @click="clearAll"
@@ -26,15 +26,7 @@
 
     <div class="filter-bar">
       <el-select v-model="filters.source_type" placeholder="全部数据源" clearable style="width:140px" @change="fetchAll">
-        <el-option label="交换机" value="switch" />
-        <el-option label="vCenter" value="vcenter" />
-        <el-option label="F5" value="f5" />
-        <el-option label="ZDNS" value="zdns" />
-        <el-option label="IP扫描" value="zdns_ip" />
-        <el-option label="椒图" value="qax" />
-        <el-option label="鼎甲备份" value="dingjia" />
-        <el-option label="资产同步" value="asset_sync" />
-        <el-option label="信息系统同步" value="info_system_sync" />
+        <el-option v-for="s in sourceOptions" :key="s.value" :label="s.label" :value="s.value" />
       </el-select>
       <el-select v-model="filters.status" placeholder="全部状态" clearable style="width:120px" @change="fetchAll">
         <el-option label="扫描中" value="running" />
@@ -103,10 +95,10 @@
           </div>
 
           <div class="card-actions" @click.stop>
-            <el-button v-if="item.status === 'running'" size="small" type="warning" plain @click="cancelScan(item)" :loading="cancellingId === item.id">
+            <el-button v-if="item.status === 'running' && canCancelScan(item)" size="small" type="warning" plain @click="cancelScan(item)" :loading="cancellingId === item.id">
               取消扫描
             </el-button>
-            <el-button size="small" type="danger" plain @click="deleteRecord(item)" :loading="deletingId === item.id">
+            <el-button v-if="authStore.can('scan_logs','delete')" size="small" type="danger" plain @click="deleteRecord(item)" :loading="deletingId === item.id">
               <el-icon><Delete /></el-icon> 删除
             </el-button>
           </div>
@@ -178,6 +170,15 @@ import { ref, reactive, computed, onMounted, onUnmounted, nextTick } from 'vue'
 import { getScanLogs, getScanSteps, getScanOutput, deleteScanLog, clearScanLogs } from '@/api/scanLogs'
 import api from '@/api/index'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { useAuthStore } from '@/store/auth'
+
+const authStore = useAuthStore()
+
+function canCancelScan(item) {
+  const keyMap = { switch: 'switches', vcenter: 'vcenters', f5: 'f5', zdns: 'zdns', zdns_ip: 'zdns', qax: 'qax' }
+  const key = keyMap[item.source_type]
+  return key ? authStore.can(key, 'view') : false
+}
 
 const items = ref([])
 const loading = ref(false)
@@ -195,6 +196,20 @@ let terminalTimer = null
 
 const filters = reactive({ source_type: '', status: 'running' })
 
+const SOURCE_META = [
+  { value: 'switch', label: '交换机', color: '#06b6d4' },
+  { value: 'vcenter', label: 'vCenter', color: '#f59e0b' },
+  { value: 'f5', label: 'F5', color: '#10b981' },
+  { value: 'zdns', label: 'ZDNS', color: '#6366f1' },
+  { value: 'zdns_ip', label: 'IP扫描', color: '#8b5cf6' },
+  { value: 'qax', label: '椒图', color: '#ef4444' },
+  { value: 'dingjia', label: '鼎甲备份', color: '#ec4899' },
+  { value: 'asset_sync', label: '资产同步', color: '#14b8a6' },
+  { value: 'info_system_sync', label: '信息系统同步', color: '#84cc16' },
+]
+const allowedSourceTypes = ref(SOURCE_META.map(s => s.value))
+const sourceOptions = computed(() => SOURCE_META.filter(s => allowedSourceTypes.value.includes(s.value)))
+
 const runningCount = computed(() => items.value.filter(i => i.status === 'running').length)
 
 const sortedSteps = computed(() => [...steps.value].sort((a, b) => a.step_order - b.step_order))
@@ -205,13 +220,11 @@ function isQueued(item) {
 }
 
 function sourceColor(type) {
-  const map = { switch: '#06b6d4', vcenter: '#f59e0b', f5: '#10b981', zdns: '#6366f1', zdns_ip: '#8b5cf6', qax: '#ef4444', dingjia: '#ec4899', asset_sync: '#14b8a6', info_system_sync: '#84cc16' }
-  return map[type] || '#94a3b8'
+  return (SOURCE_META.find(s => s.value === type) || {}).color || '#94a3b8'
 }
 
 function sourceLabel(type) {
-  const map = { switch: '交换机', vcenter: 'vCenter', f5: 'F5', zdns: 'ZDNS', zdns_ip: 'IP扫描', qax: '椒图', dingjia: '鼎甲备份', asset_sync: '资产同步', info_system_sync: '信息系统同步' }
-  return map[type] || type
+  return (SOURCE_META.find(s => s.value === type) || {}).label || type
 }
 
 function statusTag(status) {
@@ -247,6 +260,9 @@ async function fetchAll() {
     if (filters.status) params.status = filters.status
     const data = await getScanLogs(params)
     items.value = data.items || []
+    if (Array.isArray(data.allowed_source_types)) {
+      allowedSourceTypes.value = data.allowed_source_types
+    }
   } catch { /* handled */ }
   finally { loading.value = false }
 }

@@ -4,13 +4,48 @@ from math import ceil
 
 from app.database import get_db
 from app.models.scan_log import ScanLog, ScanStep
-from app.schemas.scan import ScanLogOut, ScanStepOut, PaginatedResponse
+from app.schemas.scan import ScanLogOut, ScanStepOut, PaginatedResponse, ScanLogListResponse
 from app.api.deps import get_current_user, require_admin
+from app.services.rbac_service import get_effective_permissions, is_active_admin
 
 router = APIRouter(prefix="/scan-logs", tags=["扫描日志"])
 
+ALL_SCAN_SOURCES = [
+    "switch", "vcenter", "f5", "zdns", "zdns_ip", "qax", "dingjia",
+    "asset_sync", "info_system_sync",
+]
 
-@router.get("", response_model=PaginatedResponse)
+# 扫描任务数据源 → 对应功能模块的查看权限
+SCAN_SOURCE_PERMISSION_MAP = (
+    ("switches", ("switch",)),
+    ("vcenters", ("vcenter",)),
+    ("f5", ("f5",)),
+    ("zdns", ("zdns", "zdns_ip")),
+    ("qax", ("qax",)),
+    ("dingjia", ("dingjia",)),
+)
+
+
+def get_allowed_scan_sources(db: Session, user) -> list[str]:
+    """当前角色可见的扫描进程数据源：由对应功能模块的查看权限决定；系统管理员可见全部。"""
+    if is_active_admin(user):
+        return list(ALL_SCAN_SOURCES)
+    perms = get_effective_permissions(db, user) or {}
+    allowed: list[str] = []
+    for key, sources in SCAN_SOURCE_PERMISSION_MAP:
+        p = perms.get(key)
+        if p and (p.get("view") or p.get("edit") or p.get("delete")):
+            for src in sources:
+                if src not in allowed:
+                    allowed.append(src)
+    return allowed
+
+
+def _log_visible(log, allowed: list[str]) -> bool:
+    return bool(log and log.source_type in allowed)
+
+
+@router.get("", response_model=ScanLogListResponse)
 def list_scan_logs(
     page: int = Query(1, ge=1),
     size: int = Query(20, ge=1, le=200),
@@ -20,7 +55,13 @@ def list_scan_logs(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
-    q = db.query(ScanLog)
+    allowed = get_allowed_scan_sources(db, current_user)
+    if not allowed or (source_type and source_type not in allowed):
+        return ScanLogListResponse(
+            items=[], total=0, page=page, size=size, pages=0,
+            allowed_source_types=allowed,
+        )
+    q = db.query(ScanLog).filter(ScanLog.source_type.in_(allowed))
     if source_type:
         q = q.filter(ScanLog.source_type == source_type)
     if source_id:
@@ -30,9 +71,10 @@ def list_scan_logs(
     total = q.count()
     pages = ceil(total / size) if total > 0 else 0
     items = q.order_by(ScanLog.started_at.desc()).offset((page - 1) * size).limit(size).all()
-    return PaginatedResponse(
+    return ScanLogListResponse(
         items=[ScanLogOut.model_validate(log) for log in items],
         total=total, page=page, size=size, pages=pages,
+        allowed_source_types=allowed,
     )
 
 
@@ -43,7 +85,10 @@ def clear_scan_logs(
     db: Session = Depends(get_db),
     admin=Depends(require_admin),
 ):
-    q = db.query(ScanLog)
+    allowed = get_allowed_scan_sources(db, admin)
+    if not allowed or (source_type and source_type not in allowed):
+        return {"message": "没有可清除的扫描记录", "deleted": 0}
+    q = db.query(ScanLog).filter(ScanLog.source_type.in_(allowed))
     if source_type:
         q = q.filter(ScanLog.source_type == source_type)
     if status:
@@ -58,8 +103,9 @@ def clear_scan_logs(
 
 @router.get("/{log_id}", response_model=ScanLogOut)
 def get_scan_log(log_id: int, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    allowed = get_allowed_scan_sources(db, current_user)
     log = db.query(ScanLog).get(log_id)
-    if not log:
+    if not _log_visible(log, allowed):
         raise HTTPException(status_code=404, detail="扫描日志不存在")
     return ScanLogOut.model_validate(log)
 
@@ -67,8 +113,9 @@ def get_scan_log(log_id: int, db: Session = Depends(get_db), current_user=Depend
 @router.get("/{log_id}/steps", response_model=list[ScanStepOut])
 def get_scan_steps(log_id: int, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
     """获取某次扫描的所有步骤记录（按 step_order 排序）。"""
+    allowed = get_allowed_scan_sources(db, current_user)
     log = db.query(ScanLog).get(log_id)
-    if not log:
+    if not _log_visible(log, allowed):
         raise HTTPException(status_code=404, detail="扫描日志不存在")
     steps = db.query(ScanStep).filter(
         ScanStep.scan_log_id == log_id
@@ -78,8 +125,9 @@ def get_scan_steps(log_id: int, db: Session = Depends(get_db), current_user=Depe
 
 @router.delete("/{log_id}")
 def delete_scan_log(log_id: int, db: Session = Depends(get_db), admin=Depends(require_admin)):
+    allowed = get_allowed_scan_sources(db, admin)
     log = db.query(ScanLog).get(log_id)
-    if not log:
+    if not _log_visible(log, allowed):
         raise HTTPException(status_code=404, detail="扫描日志不存在")
     db.delete(log)
     db.commit()
@@ -89,7 +137,8 @@ def delete_scan_log(log_id: int, db: Session = Depends(get_db), admin=Depends(re
 @router.get("/{log_id}/output")
 def get_scan_output(log_id: int, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
     """获取扫描的终端日志输出。"""
+    allowed = get_allowed_scan_sources(db, current_user)
     log = db.query(ScanLog).get(log_id)
-    if not log:
+    if not _log_visible(log, allowed):
         raise HTTPException(status_code=404, detail="扫描日志不存在")
     return {"log_output": log.log_output or ""}

@@ -7,7 +7,7 @@
         </el-button>
         <h2>{{ vcenter?.name || 'vCenter 详情' }}</h2>
       </div>
-      <el-button v-if="authStore.can('vcenters','edit')" type="primary" @click="handleScan" :loading="scanning">
+      <el-button v-if="authStore.can('vcenters','view')" type="primary" @click="handleScan" :loading="scanning">
         <el-icon><Refresh /></el-icon>立即扫描
       </el-button>
     </div>

@@ -83,3 +83,7 @@ class PaginatedResponse(BaseModel):
     page: int
     size: int
     pages: int
+
+
+class ScanLogListResponse(PaginatedResponse):
+    allowed_source_types: list[str] = []

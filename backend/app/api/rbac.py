@@ -177,7 +177,8 @@ def save_role_permissions(
         scope = p.data_scope if p.data_scope in SCOPES else "self"
         if not (p.can_view or p.can_edit or p.can_delete):
             continue
-        can_edit = bool(p.can_edit) or bool(p.can_delete)
+        # 查看/编辑/删除相互独立；编辑或删除自动包含查看，但删除不再自动附带编辑
+        can_edit = bool(p.can_edit)
         can_delete = bool(p.can_delete)
         can_view = bool(p.can_view) or can_edit or can_delete
         db.add(RolePermission(

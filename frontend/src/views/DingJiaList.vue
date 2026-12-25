@@ -2,8 +2,8 @@
   <div class="page">
     <div class="page-header">
       <h2>鼎甲备份管理</h2>
-      <div class="header-actions" v-if="authStore.can('dingjia','edit')">
-        <el-dropdown trigger="click">
+      <div class="header-actions">
+        <el-dropdown v-if="authStore.can('dingjia','view')" trigger="click">
           <el-button type="warning" plain>批量操作<el-icon class="el-icon--right"><ArrowDown /></el-icon></el-button>
           <template #dropdown>
             <el-dropdown-menu>
@@ -11,7 +11,7 @@
             </el-dropdown-menu>
           </template>
         </el-dropdown>
-        <el-button type="primary" @click="openCreate"><el-icon><Plus /></el-icon>添加设备</el-button>
+        <el-button v-if="authStore.can('dingjia','edit')" type="primary" @click="openCreate"><el-icon><Plus /></el-icon>添加设备</el-button>
       </div>
     </div>
 
@@ -42,13 +42,13 @@
         <el-table-column label="操作" width="200" fixed="right">
           <template #default="{row}">
             <el-button size="small" @click="$router.push(`/dingjia/${row.id}`)">详情</el-button>
-            <el-dropdown v-if="authStore.can('dingjia','edit')" trigger="click" @command="(cmd)=>handleCommand(cmd,row)">
+            <el-dropdown v-if="authStore.can('dingjia','view') || authStore.can('dingjia','edit') || authStore.can('dingjia','delete')" trigger="click" @command="(cmd)=>handleCommand(cmd,row)">
               <el-button size="small">更多<el-icon class="el-icon--right"><ArrowDown /></el-icon></el-button>
               <template #dropdown>
                 <el-dropdown-menu>
-                  <el-dropdown-item command="scan"><el-icon><Refresh /></el-icon>扫描</el-dropdown-item>
-                  <el-dropdown-item command="edit"><el-icon><Edit /></el-icon>编辑</el-dropdown-item>
-                  <el-dropdown-item command="delete" divided><span style="color:#f56c6c"><el-icon><Delete /></el-icon>删除</span></el-dropdown-item>
+                  <el-dropdown-item v-if="authStore.can('dingjia','view')" command="scan"><el-icon><Refresh /></el-icon>扫描</el-dropdown-item>
+                  <el-dropdown-item v-if="authStore.can('dingjia','edit')" command="edit"><el-icon><Edit /></el-icon>编辑</el-dropdown-item>
+                  <el-dropdown-item v-if="authStore.can('dingjia','delete')" command="delete" divided><span style="color:#f56c6c"><el-icon><Delete /></el-icon>删除</span></el-dropdown-item>
                 </el-dropdown-menu>
               </template>
             </el-dropdown>

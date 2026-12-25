@@ -2,7 +2,7 @@
   <div class="scan-logs-page">
     <div class="page-header">
       <h2>扫描日志</h2>
-      <el-button type="danger" plain @click="handleClear" :disabled="!total">
+      <el-button v-if="authStore.can('scan_logs','delete')" type="danger" plain @click="handleClear" :disabled="!total">
         <el-icon><Delete /></el-icon> 清除全部
       </el-button>
     </div>
@@ -10,15 +10,7 @@
     <el-form :inline="true" class="filter-bar">
       <el-form-item label="数据源">
         <el-select v-model="filters.source_type" placeholder="全部" clearable style="width:140px" @change="fetchData">
-          <el-option label="交换机" value="switch" />
-          <el-option label="vCenter" value="vcenter" />
-          <el-option label="F5" value="f5" />
-          <el-option label="ZDNS" value="zdns" />
-          <el-option label="IP扫描" value="zdns_ip" />
-          <el-option label="椒图" value="qax" />
-          <el-option label="鼎甲备份" value="dingjia" />
-          <el-option label="资产同步" value="asset_sync" />
-          <el-option label="信息系统同步" value="info_system_sync" />
+          <el-option v-for="s in sourceOptions" :key="s.value" :label="s.label" :value="s.value" />
         </el-select>
       </el-form-item>
       <el-form-item label="状态">
@@ -107,10 +99,26 @@
 </template>
 
 <script setup>
-import { ref, reactive, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted } from 'vue'
 import { getScanLogs, clearScanLogs } from '@/api/scanLogs'
 import { ElMessage } from 'element-plus'
 import { formatTime } from '@/utils/format'
+import { useAuthStore } from '@/store/auth'
+
+const authStore = useAuthStore()
+const SOURCE_META = [
+  { value: 'switch', label: '交换机', color: '#06b6d4' },
+  { value: 'vcenter', label: 'vCenter', color: '#f59e0b' },
+  { value: 'f5', label: 'F5', color: '#10b981' },
+  { value: 'zdns', label: 'ZDNS', color: '#6366f1' },
+  { value: 'zdns_ip', label: 'IP扫描', color: '#8b5cf6' },
+  { value: 'qax', label: '椒图', color: '#ef4444' },
+  { value: 'dingjia', label: '鼎甲备份', color: '#ec4899' },
+  { value: 'asset_sync', label: '资产同步', color: '#14b8a6' },
+  { value: 'info_system_sync', label: '信息系统同步', color: '#84cc16' },
+]
+const allowedSourceTypes = ref(SOURCE_META.map(s => s.value))
+const sourceOptions = computed(() => SOURCE_META.filter(s => allowedSourceTypes.value.includes(s.value)))
 
 const items = ref([])
 const loading = ref(false)
@@ -123,13 +131,11 @@ const filters = reactive({ source_type: '', status: '' })
 
 
 function sourceColor(type) {
-  const map = { switch: '#06b6d4', vcenter: '#f59e0b', f5: '#10b981', zdns: '#6366f1', zdns_ip: '#8b5cf6', qax: '#ef4444', dingjia: '#ec4899', asset_sync: '#14b8a6' }
-  return map[type] || '#94a3b8'
+  return (SOURCE_META.find(s => s.value === type) || {}).color || '#94a3b8'
 }
 
 function sourceLabel(type) {
-  const map = { switch: '交换机', vcenter: 'vCenter', f5: 'F5', zdns: 'ZDNS', zdns_ip: 'IP扫描', qax: '椒图', dingjia: '鼎甲备份', asset_sync: '资产同步', info_system_sync: '信息系统同步' }
-  return map[type] || type
+  return (SOURCE_META.find(s => s.value === type) || {}).label || type
 }
 
 function statusTag(status) {
@@ -158,6 +164,9 @@ async function fetchData() {
     const data = await getScanLogs(params)
     items.value = data.items
     total.value = data.total
+    if (Array.isArray(data.allowed_source_types)) {
+      allowedSourceTypes.value = data.allowed_source_types
+    }
   } catch { /* handled by interceptor */ }
   finally { loading.value = false }
 }

@@ -2,7 +2,7 @@
   <div class="perm-page">
     <div class="page-header">
       <h2>授权管理</h2>
-      <div class="header-tip">查看/编辑/删除控制菜单操作（编辑含认领、撤销、注销等所有写操作，无编辑权限只能查询）；每个页面的数据统计与列表均按数据范围过滤：本人 &lt; 本部门(3级及以下部门子树) &lt; 本单位(2级单位及下级) &lt; 全校</div>
+      <div class="header-tip">查看 / 编辑 / 删除三项独立授权：编辑控制编辑、认领、撤销、注销等写操作，删除控制删除操作；每个页面的数据统计与列表均按数据范围过滤：本人 &lt; 本部门(3级及以下部门子树) &lt; 本单位(2级单位及下级) &lt; 全校</div>
     </div>
     <div class="perm-layout">
       <el-card shadow="never" class="role-panel">
@@ -123,13 +123,8 @@ function toggle(key, field, val) {
     cur.edit = false
     cur.delete = false
   }
-  if (field === 'edit' && val) cur.view = true
-  if (field === 'edit' && !val) cur.delete = false
-  if (field === 'delete' && val) {
-    // 删除属于编辑操作的一部分，必须同时具备编辑和查看权限
-    cur.edit = true
-    cur.view = true
-  }
+  // 查看 / 编辑 / 删除三项独立授权：编辑或删除时自动补齐查看，但删除不再强制附带编辑
+  if ((field === 'edit' || field === 'delete') && val) cur.view = true
   dirty.value = true
 }
 function setScope(key, val) {

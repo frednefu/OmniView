@@ -341,10 +341,8 @@ def _merge_role_permissions(roles: list[Role], db: Session) -> dict:
         })
         p["edit"] = p["edit"] or bool(rp.can_edit)
         p["delete"] = p["delete"] or bool(rp.can_delete)
-        # 编辑/删除权限自动包含查看；无编辑权限的删除不再生效
+        # 查看/编辑/删除相互独立：编辑或删除权限自动包含查看；删除不再自动附带编辑权限
         p["view"] = p["view"] or bool(rp.can_view) or p["edit"] or p["delete"]
-        if p["delete"] and not p["edit"]:
-            p["edit"] = True
         if _SCOPE_RANK.get(rp.data_scope or "self", 1) > _SCOPE_RANK.get(p["data_scope"], 1):
             p["data_scope"] = rp.data_scope or "self"
     # 仅保留至少有一项权限的条目

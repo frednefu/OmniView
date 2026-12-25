@@ -7,7 +7,7 @@
         </el-button>
         <h2>{{ device?.name || 'ZDNS 详情' }}</h2>
       </div>
-      <div class="header-right" v-if="authStore.can('zdns','edit')">
+      <div class="header-right" v-if="authStore.can('zdns','view')">
         <el-button type="primary" @click="handleScan" :loading="scanning">
           <el-icon><Refresh /></el-icon>立即扫描
         </el-button>
