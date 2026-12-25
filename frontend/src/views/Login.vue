@@ -104,7 +104,7 @@ onMounted(() => {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  background: linear-gradient(135deg, #0f172a 0%, #1e1b4b 40%, #312e81 70%, #1e1b4b 100%);
+  background: linear-gradient(135deg, #0b1220 0%, #0b3d3a 45%, #0f766e 100%);
   position: relative;
   overflow: hidden;
 }
@@ -123,21 +123,21 @@ onMounted(() => {
 .shape-1 {
   width: 600px;
   height: 600px;
-  background: radial-gradient(circle, #6366f1, transparent);
+  background: radial-gradient(circle, #14b8a6, transparent);
   top: -200px;
   right: -150px;
 }
 .shape-2 {
   width: 400px;
   height: 400px;
-  background: radial-gradient(circle, #8b5cf6, transparent);
+  background: radial-gradient(circle, #0f766e, transparent);
   bottom: -100px;
   left: -100px;
 }
 .shape-3 {
   width: 300px;
   height: 300px;
-  background: radial-gradient(circle, #a78bfa, transparent);
+  background: radial-gradient(circle, #14b8a6, transparent);
   top: 50%;
   left: 50%;
   transform: translate(-50%, -50%);
@@ -161,7 +161,7 @@ onMounted(() => {
 
 .login-logo {
   border-radius: 20px;
-  box-shadow: 0 6px 24px rgba(99, 102, 241, 0.30);
+  box-shadow: 0 6px 24px rgba(15, 118, 110, 0.30);
   margin-bottom: 8px;
 }
 
@@ -186,14 +186,14 @@ onMounted(() => {
   letter-spacing: 4px;
   font-weight: 600;
   border-radius: var(--radius-sm);
-  background: linear-gradient(135deg, var(--color-primary), #8b5cf6);
+  background: linear-gradient(135deg, #0f766e, #14b8a6);
   border: none;
   transition: all var(--transition-normal);
 }
 
 .login-btn:hover {
   transform: translateY(-1px);
-  box-shadow: 0 8px 24px rgba(99, 102, 241, 0.35);
+  box-shadow: 0 8px 24px rgba(15, 118, 110, 0.35);
 }
 
 .cas-btn {
@@ -212,5 +212,13 @@ onMounted(() => {
   font-size: 12px;
   color: rgba(255, 255, 255, 0.35);
   text-align: center;
+}
+
+@media (max-width: 700px) {
+  .login-container { height: auto; min-height: 100dvh; padding: 24px 16px; }
+  .login-card { width: 100%; max-width: 400px; padding: 30px 22px 26px; border-radius: 18px; }
+  .login-header { margin-bottom: 24px; }
+  .login-logo { width: 150px; height: 150px; }
+  .login-header h1 { font-size: 21px; }
 }
 </style>

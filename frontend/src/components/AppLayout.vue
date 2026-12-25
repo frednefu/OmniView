@@ -1,5 +1,5 @@
 <template>
-  <el-container class="layout">
+  <el-container class="layout" :class="{ 'mobile-nav-open': mobileNavOpen }">
     <el-aside :width="isCollapse ? '64px' : '232px'" class="sidebar">
       <div class="logo">
         <div class="logo-icon">
@@ -16,6 +16,7 @@
         background-color="transparent"
         text-color="var(--sidebar-text)"
         active-text-color="var(--sidebar-text-active)"
+        @select="mobileNavOpen = false"
       >
         <template v-if="authStore.isAdmin">
           <el-menu-item index="/dashboard">
@@ -200,10 +201,14 @@
         <div class="version">OmniView v{{ appVersion }}</div>
       </div>
     </el-aside>
+    <div class="mobile-scrim" @click="mobileNavOpen = false"></div>
 
-    <el-container>
+    <el-container class="main-shell">
       <el-header class="navbar">
         <div class="navbar-left">
+          <el-button text class="mobile-menu-btn" @click="mobileNavOpen = !mobileNavOpen">
+            <el-icon :size="20"><Menu /></el-icon>
+          </el-button>
           <el-button text class="collapse-btn" @click="isCollapse = !isCollapse">
             <el-icon :size="18">
               <Fold v-if="!isCollapse" /><Expand v-else />
@@ -265,7 +270,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/store/auth'
 import { getVersion } from '@/api/version'
@@ -287,6 +292,7 @@ const ringClass = computed(() => {
   return ''
 })
 const isCollapse = ref(false)
+const mobileNavOpen = ref(false)
 const searchText = ref('')
 const appVersion = ref('1.0.0')
 
@@ -355,6 +361,8 @@ function handleLogout() {
   authStore.logout()
   window.location.href = '/api/auth/cas/logout'
 }
+
+watch(() => route.path, () => { mobileNavOpen.value = false })
 
 onMounted(async () => {
   try {
@@ -543,5 +551,52 @@ onMounted(async () => {
   padding: 24px;
   min-height: 0;
   overflow-y: auto;
+}
+
+/* ═══════════════ 移动端抽屉导航（借鉴 MeetingHub） ═══════════════ */
+.mobile-menu-btn {
+  display: none;
+  color: var(--color-text-secondary);
+  padding: 6px;
+}
+.mobile-scrim { display: none; }
+
+@media (max-width: 960px) {
+  .layout { height: 100dvh; }
+  .sidebar {
+    position: fixed;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    z-index: 120;
+    width: 264px !important;
+    transform: translateX(-102%);
+    transition: transform .25s ease;
+    box-shadow: 0 24px 70px -30px rgba(15, 23, 42, .45);
+  }
+  .layout.mobile-nav-open .sidebar { transform: translateX(0); }
+  .layout.mobile-nav-open .mobile-scrim {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 110;
+    background: rgba(15, 23, 42, .42);
+    backdrop-filter: blur(2px);
+  }
+  .mobile-menu-btn { display: inline-grid; }
+  .collapse-btn { display: none; }
+  .navbar { padding: 0 14px; height: 56px; gap: 8px; }
+  .search-input { width: min(220px, 32vw); }
+  .main-content { padding: 16px 14px 32px; }
+}
+
+@media (max-width: 700px) {
+  .navbar { padding: 0 10px; }
+  .search-input { display: none; }
+  .username { display: none; }
+  .arrow-icon { display: none; }
+  .breadcrumb-sep { margin: 0 2px; }
+  .main-content { padding: 12px 10px 28px; }
+  .sidebar { width: 248px !important; }
 }
 </style>
