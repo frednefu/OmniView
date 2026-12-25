@@ -46,6 +46,12 @@
             <el-link type="primary" :underline="false" @click="goDetail(row.vm_name)">{{ row.vm_name }}</el-link>
           </template>
         </el-table-column>
+        <el-table-column prop="system_names" label="系统名称" min-width="150" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.system_names || '-' }}</template>
+        </el-table-column>
+        <el-table-column prop="roles" label="角色" width="90" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.roles || '-' }}</template>
+        </el-table-column>
         <el-table-column prop="ip_address" label="IP 地址" width="150" show-overflow-tooltip />
         <el-table-column label="电源" width="70">
           <template #default="{ row }">
@@ -85,10 +91,14 @@
             <span v-else class="sub-text">0</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="190" fixed="right">
+        <el-table-column label="操作" width="84" fixed="right">
           <template #default="{ row }">
-            <el-button type="primary" size="small" @click="goDetail(row.vm_name)">安全详情</el-button>
-            <el-button type="warning" size="small" @click="revokeRow(row)">撤销认领</el-button>
+            <el-tooltip content="安全详情" placement="top">
+              <el-button link type="primary" :icon="View" size="small" @click="goDetail(row.vm_name)"/>
+            </el-tooltip>
+            <el-tooltip content="撤销认领" placement="top">
+              <el-button link type="warning" :icon="RefreshLeft" size="small" @click="revokeRow(row)"/>
+            </el-tooltip>
           </template>
         </el-table-column>
       </el-table>
@@ -103,7 +113,7 @@
 <script setup>
 import { ref, onMounted, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
-import { ArrowLeft } from '@element-plus/icons-vue'
+import { ArrowLeft, View, RefreshLeft } from '@element-plus/icons-vue'
 import { getMyVMs, revokeMyVM } from '@/api/task-overview'
 import { ElMessage, ElMessageBox } from 'element-plus'
 

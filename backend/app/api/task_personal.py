@@ -166,12 +166,14 @@ class _LinkIndex:
         # ── F5 ──
         self.f5app_by_domain = defaultdict(list)
         self.f5app_by_vsip = defaultdict(list)
-        for domain_name, vs_name, vs_ip, vs_port, pool_name, rule_name, member_ip, source in db.query(
+        for f5_device_id, domain_name, vs_name, vs_ip, vs_port, pool_name, rule_name, member_ip, source in db.query(
+            F5ApplicationMap.f5_device_id,
             F5ApplicationMap.domain_name, F5ApplicationMap.vs_name, F5ApplicationMap.vs_ip,
             F5ApplicationMap.vs_port, F5ApplicationMap.pool_name, F5ApplicationMap.rule_name,
             F5ApplicationMap.member_ip, F5ApplicationMap.source,
         ).all():
             item = {
+                "f5_device_id": f5_device_id,
                 "domain": (domain_name or "").lower(),
                 "vs_name": vs_name or "",
                 "vs_ip": vs_ip or "",
@@ -219,6 +221,21 @@ class _LinkIndex:
                 lst = self.qax_by_ip[ip]
                 if all(x.id != srv.id for x in lst):
                     lst.append(srv)
+
+        # ── 虚拟机操作系统统一规则：椒图 OS 优先，无则回退虚拟化采集 OS ──
+        for vm_info in self.vms:
+            eff_os = vm_info.get("os_name") or ""
+            found_os = ""
+            for ip in vm_info.get("ips", []):
+                for srv in self.qax_by_ip.get(ip, []):
+                    if srv.operation_system and srv.operation_system.strip():
+                        found_os = srv.operation_system.strip()
+                        break
+                if found_os:
+                    break
+            if found_os:
+                eff_os = found_os
+            vm_info["os_name"] = eff_os
 
         # ── 椒图资产详情实际计数（qax_servers 列表接口无计数，按详情表统计） ──
         self.server_counts = {}
@@ -321,7 +338,10 @@ class _LinkIndex:
         return {"total": total, "unhandled": unhandled, "high": high, "last_time": last_time}
 
     def resolve_domain(self, domain: str) -> dict:
-        """解析域名关联的 IP、F5 链路与虚拟机。"""
+        """按准确链路解析域名关联：
+        域名 → ZDNS/物理表公网 IP → F5 VS → VS 上该域名的 iRules 规则(域名→Pool) → Pool 成员 IP → 虚拟机。
+        若该域名在 VS 上无规则映射，则回退 VS 默认 Pool 成员；无 VS 时公网 IP 直接匹配虚拟机。
+        """
         d = (domain or "").lower().strip()
         ips = set(self.zdns_by_domain.get(d, set())) | set(self.domain_inv_by_domain.get(d, set()))
         f5_members = set()
@@ -338,22 +358,48 @@ class _LinkIndex:
                     "rule_name": rule_name or "",
                 })
 
-        # ApplicationMap 中按域名直接命中的规则映射
-        for app in self.f5app_by_domain.get(d, []):
-            _add_f5(app["vs_name"], app["vs_ip"], app["vs_port"], app["pool_name"], app["rule_name"])
-            if app["member_ip"]:
-                f5_members.add(app["member_ip"])
-
-        # 域名解析 IP → F5 VS → Pool 成员 / ApplicationMap
+        # 公网 IP 匹配 F5 VS
+        matched_vs = []
         for ip in ips:
             for vs in self.vs_by_ip.get(ip, []):
-                _add_f5(vs["name"], vs["vs_ip"], vs["vs_port"], vs["pool_name"])
-                for mip in self.pool_members.get((vs["f5_device_id"], vs["pool_name"]), []):
-                    f5_members.add(mip)
-            for app in self.f5app_by_vsip.get(ip, []):
-                _add_f5(app["vs_name"], app["vs_ip"], app["vs_port"], app["pool_name"], app["rule_name"])
-                if app["member_ip"]:
-                    f5_members.add(app["member_ip"])
+                if all(v["f5_device_id"] != vs["f5_device_id"] or v["name"] != vs["name"] for v in matched_vs):
+                    matched_vs.append(vs)
+
+        if matched_vs:
+            for vs in matched_vs:
+                # 仅取该域名在该 VS 上的 iRule 规则映射（不混入同 VIP 其他域名的 Pool）
+                vs_app_rows = [
+                    app for app in self.f5app_by_domain.get(d, [])
+                    if app.get("source") == "irule"
+                    and app.get("f5_device_id") == vs.get("f5_device_id")
+                    and (
+                        (app.get("vs_name") and app.get("vs_name") == vs.get("name"))
+                        or (app.get("vs_ip") == vs.get("vs_ip") and app.get("vs_port") == vs.get("vs_port"))
+                    )
+                ]
+                if vs_app_rows:
+                    for app in vs_app_rows:
+                        _add_f5(app["vs_name"], app["vs_ip"], app["vs_port"], app["pool_name"], app["rule_name"])
+                        if app["member_ip"]:
+                            f5_members.add(app["member_ip"])
+                elif vs.get("pool_name"):
+                    # 无该域名的规则映射：按 F5 语义回退 VS 直接绑定的默认 Pool
+                    _add_f5(vs["name"], vs["vs_ip"], vs["vs_port"], vs["pool_name"])
+                    for mip in self.pool_members.get((vs["f5_device_id"], vs["pool_name"]), []):
+                        f5_members.add(mip)
+                else:
+                    _add_f5(vs["name"], vs["vs_ip"], vs["vs_port"], "")
+        else:
+            # 公网 IP 未匹配到 VS：按域名规则映射兜底，否则公网 IP 直接匹配虚拟机
+            domain_app_rows = [
+                app for app in self.f5app_by_domain.get(d, [])
+                if app.get("source") == "irule"
+            ]
+            if domain_app_rows:
+                for app in domain_app_rows:
+                    _add_f5(app["vs_name"], app["vs_ip"], app["vs_port"], app["pool_name"], app["rule_name"])
+                    if app["member_ip"]:
+                        f5_members.add(app["member_ip"])
 
         vms = []
         seen_vm = set()
@@ -372,10 +418,12 @@ class _LinkIndex:
                     "via": via,
                 })
 
-        # 域名解析 IP 直接指向 VM
-        _add_vms(self.find_vms_by_ips(ips), "direct")
-        # F5 成员 IP → VM
-        _add_vms(self.find_vms_by_ips(f5_members), "f5")
+        if not matched_vs and not f5_chain:
+            # 无 F5 介入：域名公网 IP 直接指向虚拟机
+            _add_vms(self.find_vms_by_ips(ips), "direct")
+        # F5 规则/Pool 成员内网 IP → 虚拟机
+        if f5_members:
+            _add_vms(self.find_vms_by_ips(f5_members), "f5")
 
         return {
             "ips": sorted(ips),
@@ -406,6 +454,37 @@ def _get_backup_map(db: Session, vm_names) -> dict:
     return result
 
 
+def _get_vm_link_info(db: Session, vm_names) -> dict:
+    """从资产关联（SystemAssetLink）获取虚拟机所在的系统名称与角色。"""
+    names = [n for n in set(vm_names or []) if n]
+    if not names:
+        return {}
+    rows = db.query(
+        SystemAssetLink.asset_key,
+        SystemAssetLink.asset_label,
+        InfoSystem.system_name,
+    ).join(
+        InfoSystem, InfoSystem.id == SystemAssetLink.info_system_id,
+    ).filter(
+        SystemAssetLink.asset_type == "vm",
+        SystemAssetLink.asset_key.in_(names),
+    ).all()
+    collected = defaultdict(lambda: {"systems": [], "roles": []})
+    for vm_name, asset_label, system_name in rows:
+        bucket = collected[vm_name]
+        if system_name and system_name not in bucket["systems"]:
+            bucket["systems"].append(system_name)
+        if asset_label and asset_label not in bucket["roles"]:
+            bucket["roles"].append(asset_label)
+    return {
+        vm_name: {
+            "system_names": "、".join(sorted(v["systems"])),
+            "roles": "、".join(v["roles"]),
+        }
+        for vm_name, v in collected.items()
+    }
+
+
 def _build_my_vms(db: Session, user: User, idx: _LinkIndex) -> list[dict]:
     rows = db.query(AssetInventory, VMInventory).join(
         VMInventory, VMInventory.vm_name == AssetInventory.vm_name,
@@ -413,6 +492,7 @@ def _build_my_vms(db: Session, user: User, idx: _LinkIndex) -> list[dict]:
 
     dept_names = {d.id: d.dwmc for d in db.query(Department).all()}
     backup_map = _get_backup_map(db, [vm.vm_name for _, vm in rows])
+    link_info_map = _get_vm_link_info(db, [vm.vm_name for _, vm in rows])
     items = []
     seen = set()
     for asset, vm in rows:
@@ -429,6 +509,12 @@ def _build_my_vms(db: Session, user: User, idx: _LinkIndex) -> list[dict]:
         servers = idx.find_qax_servers_by_ips(query_ips)
         alerts = idx.alerts_for_servers(servers)
         primary_srv = idx.server_dict(servers[0]) if servers else None
+        # 操作系统优先椒图数据，无椒图数据时使用虚拟化采集数据
+        effective_os = next(
+            (s.operation_system.strip() for s in servers
+             if s.operation_system and s.operation_system.strip()),
+            vm.os_name or "",
+        )
 
         bk = backup_map.get(vm.vm_name)
         last_backup = bk["last_run_time"] if bk else None
@@ -439,11 +525,13 @@ def _build_my_vms(db: Session, user: User, idx: _LinkIndex) -> list[dict]:
         items.append({
             "vm_id": vm.id,
             "vm_name": vm.vm_name,
+            "system_names": link_info_map.get(vm.vm_name, {}).get("system_names", ""),
+            "roles": link_info_map.get(vm.vm_name, {}).get("roles", ""),
             "ip_address": vm.ip_address or "",
             "primary_ip": vm_ips[0] if vm_ips else "",
             "mac_address": vm.mac_address or "",
             "power_state": vm.power_state or "",
-            "os_name": vm.os_name or "",
+            "os_name": effective_os,
             "cpu_count": vm.cpu_count,
             "memory_gb": vm.memory_gb,
             "provisioned_gb": vm.provisioned_gb,
@@ -876,17 +964,25 @@ def my_vm_detail(
             for mac in _split_tokens(vm_row.mac_address):
                 query_ips.extend(idx.switch_ip_to_mac.get(mac.lower(), []))
         servers = idx.find_qax_servers_by_ips(query_ips)
+        effective_os = next(
+            (s.operation_system.strip() for s in servers
+             if s.operation_system and s.operation_system.strip()),
+            vm_row.os_name or "",
+        )
         bk = _get_backup_map(db, [vm_name]).get(vm_name)
         last_backup = bk["last_run_time"] if bk else None
         dept = db.query(Department).get(asset.department_id) if asset.department_id else None
+        _li = _get_vm_link_info(db, [vm_name]).get(vm_name, {})
         vm_item = {
             "vm_id": vm_row.id,
             "vm_name": vm_row.vm_name,
+            "system_names": _li.get("system_names", ""),
+            "roles": _li.get("roles", ""),
             "ip_address": vm_row.ip_address or "",
             "primary_ip": vm_ips[0] if vm_ips else "",
             "mac_address": vm_row.mac_address or "",
             "power_state": vm_row.power_state or "",
-            "os_name": vm_row.os_name or "",
+            "os_name": effective_os,
             "cpu_count": vm_row.cpu_count,
             "memory_gb": vm_row.memory_gb,
             "provisioned_gb": vm_row.provisioned_gb,

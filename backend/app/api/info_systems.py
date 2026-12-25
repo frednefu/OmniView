@@ -372,6 +372,26 @@ def check_domain_access(
     return {"ok": False, "url": f"https://{d}", "message": msg}
 
 
+@router.get("/by-id/{sys_id}")
+def get_system_by_id(
+    sys_id: int,
+    db: Session = Depends(get_db),
+    user=Depends(get_current_user),
+):
+    """获取单条信息系统详情（用于从待办任务跳转编辑）。"""
+    rec = db.query(InfoSystem).filter(InfoSystem.id == sys_id).first()
+    if not rec:
+        raise HTTPException(404, "信息系统不存在")
+    if not _is_admin(user):
+        gh = str(user.gh or user.id)
+        if rec.created_by != user.id and str(rec.manager_gh or "") != gh:
+            raise HTTPException(403, "无权访问该信息系统")
+    dept = db.query(Department).get(rec.dept_id) if rec.dept_id else None
+    data = {c.name: getattr(rec, c.name) for c in rec.__table__.columns}
+    data["belong_dept_name"] = dept.dwmc if dept else ""
+    return data
+
+
 @router.get("")
 def list_systems(page: int = Query(1, ge=1), size: int = Query(20, ge=1, le=100),
                  search: str = Query(""), fill_type: str = Query(""),

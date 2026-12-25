@@ -44,6 +44,18 @@ const routes = [
         meta: { title: '虚拟机安全详情' },
       },
       {
+        path: 'task-overview/systems',
+        name: 'TaskSystemList',
+        component: () => import('@/views/TaskSystemList.vue'),
+        meta: { title: '我的信息系统' },
+      },
+      {
+        path: 'task-overview/domains',
+        name: 'TaskDomainList',
+        component: () => import('@/views/TaskDomainList.vue'),
+        meta: { title: '我的域名' },
+      },
+      {
         path: 'switches',
         name: 'Switches',
         component: () => import('@/views/SwitchList.vue'),

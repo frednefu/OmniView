@@ -152,6 +152,12 @@
                 <el-link type="primary" :underline="false" @click="goVMDetail(row.vm_name)">{{ row.vm_name }}</el-link>
               </template>
             </el-table-column>
+            <el-table-column prop="system_names" label="系统名称" min-width="150" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.system_names || '-' }}</template>
+            </el-table-column>
+            <el-table-column prop="roles" label="角色" width="90" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.roles || '-' }}</template>
+            </el-table-column>
             <el-table-column prop="primary_ip" label="IP 地址" width="130" />
             <el-table-column label="电源" width="70">
               <template #default="{ row }">
@@ -188,10 +194,14 @@
                 <span v-if="row.alerts.unhandled > 0" class="sub-text">未处置 {{ row.alerts.unhandled }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="190" fixed="right">
+            <el-table-column label="操作" width="84" fixed="right">
               <template #default="{ row }">
-                <el-button type="primary" size="small" @click="goVMDetail(row.vm_name)">安全详情</el-button>
-                <el-button type="warning" size="small" @click="handleRevokeVM(row)">撤销认领</el-button>
+                <el-tooltip content="安全详情" placement="top">
+                  <el-button link type="primary" :icon="View" size="small" @click="goVMDetail(row.vm_name)"/>
+                </el-tooltip>
+                <el-tooltip content="撤销认领" placement="top">
+                  <el-button link type="warning" :icon="RefreshLeft" size="small" @click="handleRevokeVM(row)"/>
+                </el-tooltip>
               </template>
             </el-table-column>
           </el-table>
@@ -200,7 +210,7 @@
         <!-- ═══════════ 四、我的信息系统 ═══════════ -->
         <div class="section-head">
           <h3 class="section-title">我的信息系统 <span class="section-sub">信息系统与虚拟机关联情况</span></h3>
-          <el-button link type="primary" @click="router.push('/sys/info-systems')">信息系统维护 <el-icon><Right /></el-icon></el-button>
+          <el-button link type="primary" @click="router.push('/task-overview/systems')">查看全部 <el-icon><Right /></el-icon></el-button>
         </div>
         <el-row :gutter="12" class="stat-grid">
           <el-col :xs="24" :sm="8">
@@ -227,9 +237,28 @@
             <template #empty>
               <el-empty description="暂无认领的信息系统" :image-size="60" />
             </template>
-            <el-table-column prop="system_name" label="信息系统名称" min-width="170" show-overflow-tooltip />
+            <el-table-column prop="system_name" label="信息系统名称" min-width="170" show-overflow-tooltip>
+              <template #default="{ row }">
+                <span class="sys-name-cell">
+                  <span class="sys-name-text">{{ row.system_name }}</span>
+                  <el-tooltip content="编辑信息系统" placement="top">
+                    <el-button class="sys-edit-btn" link type="primary" :icon="Edit" size="small" @click.stop="goEditSystem(row)" />
+                  </el-tooltip>
+                </span>
+              </template>
+            </el-table-column>
             <el-table-column label="域名" min-width="180" show-overflow-tooltip>
-              <template #default="{ row }">{{ row.domains?.length ? row.domains.join(', ') : (row.domain || '-') }}</template>
+              <template #default="{ row }">
+                <template v-if="row.domains?.length">
+                  <template v-for="(d, i) in row.domains" :key="d">
+                    <el-link v-if="row.entry_url" type="primary" :underline="false" :href="row.entry_url" target="_blank" rel="noopener">{{ d }}</el-link>
+                    <span v-else>{{ d }}</span>
+                    <span v-if="i < row.domains.length - 1">, </span>
+                  </template>
+                </template>
+                <el-link v-else-if="row.domain && row.entry_url" type="primary" :underline="false" :href="row.entry_url" target="_blank" rel="noopener">{{ row.domain }}</el-link>
+                <span v-else>{{ row.domain || '-' }}</span>
+              </template>
             </el-table-column>
             <el-table-column prop="ip_address" label="IP 地址" width="150" show-overflow-tooltip />
             <el-table-column prop="vendor_name" label="建设单位" min-width="150" show-overflow-tooltip />
@@ -246,11 +275,17 @@
                 <el-tag :type="row.linked ? 'success' : 'warning'" size="small">{{ row.linked ? '已关联' : '未关联' }}</el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="230" fixed="right">
+            <el-table-column label="操作" width="108" fixed="right">
               <template #default="{ row }">
-                <el-button type="success" size="small" @click="goSystemLink(row)">关联</el-button>
-                <el-button type="primary" size="small" @click="goSystemLink(row)">查看</el-button>
-                <el-button type="warning" size="small" @click="handleRevokeSystem(row)">撤销认领</el-button>
+                <el-tooltip content="资产关联" placement="top">
+                  <el-button link type="success" :icon="Link" size="small" @click="goSystemLink(row)"/>
+                </el-tooltip>
+                <el-tooltip content="查看" placement="top">
+                  <el-button link type="primary" :icon="View" size="small" @click="goSystemLink(row)"/>
+                </el-tooltip>
+                <el-tooltip content="撤销认领" placement="top">
+                  <el-button link type="warning" :icon="RefreshLeft" size="small" @click="handleRevokeSystem(row)"/>
+                </el-tooltip>
               </template>
             </el-table-column>
           </el-table>
@@ -259,6 +294,7 @@
         <!-- ═══════════ 五、我的域名 ═══════════ -->
         <div class="section-head">
           <h3 class="section-title">我的域名 <span class="section-sub">域名 IP 及 F5 链路与虚拟机关联情况</span></h3>
+          <el-button link type="primary" @click="router.push('/task-overview/domains')">查看全部 <el-icon><Right /></el-icon></el-button>
         </div>
         <el-row :gutter="12" class="stat-grid">
           <el-col :xs="24" :sm="8">
@@ -313,10 +349,14 @@
                 <el-tag :type="row.linked ? 'success' : 'warning'" size="small">{{ row.linked ? '已关联' : '未关联' }}</el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="190" fixed="right">
+            <el-table-column label="操作" width="84" fixed="right">
               <template #default="{ row }">
-                <el-button type="primary" size="small" @click="openLinkDialog(row.domain_name, row.vms, row.f5_chain)">查看关联</el-button>
-                <el-button type="warning" size="small" @click="handleRevokeDomain(row)">撤销认领</el-button>
+                <el-tooltip content="查看关联" placement="top">
+                  <el-button link type="primary" :icon="View" size="small" @click="openLinkDialog(row.domain_name, row.vms, row.f5_chain)"/>
+                </el-tooltip>
+                <el-tooltip content="撤销认领" placement="top">
+                  <el-button link type="warning" :icon="RefreshLeft" size="small" @click="handleRevokeDomain(row)"/>
+                </el-tooltip>
               </template>
             </el-table-column>
           </el-table>
@@ -460,7 +500,7 @@ import { useRouter } from 'vue-router'
 import { useAuthStore } from '@/store/auth'
 import { getTaskOverview, getPersonalOverview, revokeMyVM, revokeMyDomain, revokeMySystem } from '@/api/task-overview'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Refresh, Right, Monitor, Link, DataBoard, Plus, Promotion, Document as DocumentIcon } from '@element-plus/icons-vue'
+import { Refresh, Right, Monitor, Link, DataBoard, Plus, Promotion, Document as DocumentIcon, View, RefreshLeft, Edit } from '@element-plus/icons-vue'
 
 const router = useRouter()
 const authStore = useAuthStore()
@@ -572,6 +612,10 @@ function goVMDetail(name) {
   router.push({ path: '/task-overview/vm', query: { name } })
 }
 
+function goEditSystem(row) {
+  router.push({ path: '/sys/info-systems', query: { edit: row.id } })
+}
+
 function goSystemLink(row) {
   // 进入资产关联页面并选中对应信息系统
   router.push({ path: '/monitor/link', query: { system_id: row.id } })
@@ -674,6 +718,12 @@ onMounted(refresh)
 .mini-stat.red .mini-value { color: #ef4444; }
 
 .table-card { background: var(--color-bg-card); border: 1px solid var(--color-border); border-radius: 10px; padding: 8px; }
+.sys-name-cell { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; }
+.sys-name-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sys-edit-btn { opacity: 0; transition: opacity .15s ease; }
+.sys-name-cell:hover .sys-edit-btn, .sys-edit-btn:focus { opacity: 1; }
+@media (hover: none) { .sys-edit-btn { opacity: 1; } }
+.task-overview .el-button.is-link + .el-button.is-link { margin-left: 6px; }
 .sub-text { font-size: 11px; color: #909399; margin-left: 6px; }
 .admin-collapse { margin-top: 28px; }
 .collapse-title { font-weight: 600; }

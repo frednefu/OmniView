@@ -1,7 +1,7 @@
 import re
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from pydantic import BaseModel
 
 from app.database import get_db
@@ -30,6 +30,7 @@ from app.schemas.subnet import (
 from app.api.deps import get_current_user
 from app.services.subnet_service import get_subnet_utilization, get_available_ips, get_occupied_ips
 from app.services.cache_service import get_json, set_json
+from app.services.vm_os import load_qax_os_map, resolve_vm_os, qax_ips_matching_os
 
 _IP_RE = re.compile(r"^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$")
 
@@ -270,12 +271,14 @@ def dashboard_stats(db: Session = Depends(get_db), current_user=Depends(get_curr
         for r in vc_resource_rows
     ]
 
-    # vCenter VM OS 分布（GROUP BY os_name，过滤空值，Python 层归并）
-    vm_os_rows = db.query(
-        VMInventory.os_name, func.count(VMInventory.id)
-    ).filter(VMInventory.os_name != "").group_by(VMInventory.os_name).order_by(
-        func.count(VMInventory.id).desc()
-    ).all()
+    # vCenter VM OS 分布（统一规则：椒图 OS 优先，其次虚拟化采集 OS）
+    qax_os_map = load_qax_os_map(db)
+    _os_counter = {}
+    for _vm_ip, _vm_os in db.query(VMInventory.ip_address, VMInventory.os_name).all():
+        _eff_os = resolve_vm_os(_vm_ip, _vm_os, qax_os_map)
+        if _eff_os:
+            _os_counter[_eff_os] = _os_counter.get(_eff_os, 0) + 1
+    vm_os_rows = sorted(_os_counter.items(), key=lambda x: -x[1])
     vcenter_os_dist = _normalize_vm_os(vm_os_rows)
 
     # CPU 核数分桶
@@ -792,12 +795,13 @@ def vm_details(
 ):
     q = search.lower() if search else ""
     base = db.query(VMInventory)
+    qax_os_map = load_qax_os_map(db)
 
     if q:
         if _IP_RE.match(search):
             base = base.filter(VMInventory.ip_address == search)
         else:
-            base = base.filter(
+            cond = (
                 VMInventory.vm_name.ilike(f"%{q}%")
                 | VMInventory.ip_address.ilike(f"%{q}%")
                 | VMInventory.mac_address.ilike(f"%{q}%")
@@ -808,6 +812,9 @@ def vm_details(
                 | VMInventory.vm_folder.ilike(f"%{q}%")
                 | VMInventory.datacenter.ilike(f"%{q}%")
             )
+            for ip in qax_ips_matching_os(qax_os_map, search):
+                cond = cond | VMInventory.ip_address.ilike(f"%{ip}%")
+            base = base.filter(cond)
 
     total = base.count()
     rows = base.order_by(VMInventory.vm_name).offset((page - 1) * size).limit(size).all()
@@ -819,7 +826,7 @@ def vm_details(
             "power_state": vm.power_state or "",
             "ip_address": vm.ip_address or "",
             "mac_address": vm.mac_address or "",
-            "os_name": vm.os_name or "",
+            "os_name": resolve_vm_os(vm.ip_address, vm.os_name, qax_os_map),
             "cpu_count": vm.cpu_count or 0,
             "memory_gb": vm.memory_gb or 0.0,
             "datacenter": vm.datacenter or "",

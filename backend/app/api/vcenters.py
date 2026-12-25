@@ -2,6 +2,7 @@
 from math import ceil
 from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy.orm import Session
+from sqlalchemy import or_
 
 from app.database import get_db
 from app.models.vcenter import VCenter
@@ -15,6 +16,7 @@ from app.schemas.vcenter import (
 )
 from app.schemas.scan import PaginatedResponse
 from app.api.deps import get_current_user, require_admin
+from app.services.vm_os import load_qax_os_map, resolve_vm_os, qax_ips_matching_os, split_ips
 from app.services.vcenter_scanner_service import trigger_vcenter_scan, test_vcenter_connection
 from app.services.scheduler_service import refresh_vcenter_job
 from app.utils.export import export_to_excel
@@ -30,12 +32,24 @@ def _is_admin_user(user) -> bool:
 import re
 from sqlalchemy.sql.elements import ColumnElement
 
-def _enrich_vm(vm: VMInventory) -> dict:
+def _enrich_vm(vm: VMInventory, qax_os_map: dict | None = None) -> dict:
     d = VMInventoryOut.model_validate(vm).model_dump()
+    # 统一规则：虚拟机操作系统优先使用椒图数据
+    d["os_name"] = resolve_vm_os(vm.ip_address, vm.os_name, qax_os_map or {})
     if vm.vcenter:
         d["vcenter_name"] = vm.vcenter.name
         d["vcenter_host"] = vm.vcenter.host
     return d
+
+
+def _apply_os_filter(query, os_name: str, qax_os_map: dict):
+    """按统一操作系统规则筛选：虚拟化 OS 或椒图 OS 匹配均可。"""
+    if not os_name:
+        return query
+    conds = [VMInventory.os_name.contains(os_name)]
+    for ip in qax_ips_matching_os(qax_os_map, os_name):
+        conds.append(VMInventory.ip_address.contains(ip))
+    return query.filter(or_(*conds))
 
 
 _IP_RE = re.compile(r"^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$")
@@ -43,8 +57,8 @@ _IP_RE = re.compile(r"^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$")
 def _is_complete_ip(s: str) -> bool:
     return bool(_IP_RE.match(s))
 
-def _apply_search_filter(query, model, search: str):
-    """智能搜索：完整 IP → 精确匹配；否则 → 模糊匹配。"""
+def _apply_search_filter(query, model, search: str, qax_os_map: dict | None = None):
+    """智能搜索：完整 IP → 精确匹配；否则 → 模糊匹配（操作系统含椒图 OS）。"""
     if _is_complete_ip(search):
         if hasattr(model, "ip_address"):
             return query.filter(model.ip_address == search)
@@ -58,7 +72,7 @@ def _apply_search_filter(query, model, search: str):
             | model.network_name.contains(search)
             | model.vm_folder.contains(search)
         )
-    return query.filter(
+    cond = (
         model.vm_name.contains(search)
         | model.ip_address.contains(search)
         | model.mac_address.contains(search)
@@ -68,6 +82,9 @@ def _apply_search_filter(query, model, search: str):
         | model.network_name.contains(search)
         | model.vm_folder.contains(search)
     )
+    for ip in qax_ips_matching_os(qax_os_map or {}, search):
+        cond = cond | model.ip_address.contains(ip)
+    return query.filter(cond)
 
 
 # ─── 静态路由（必须在 /{id} 之前） ───
@@ -85,15 +102,15 @@ def list_all_vms(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    qax_os_map = load_qax_os_map(db)
     q = db.query(VMInventory)
     if vcenter_id:
         q = q.filter(VMInventory.vcenter_id == vcenter_id)
     if search:
-        q = _apply_search_filter(q, VMInventory, search)
+        q = _apply_search_filter(q, VMInventory, search, qax_os_map)
     if power_state:
         q = q.filter(VMInventory.power_state == power_state)
-    if os_name:
-        q = q.filter(VMInventory.os_name.contains(os_name))
+    q = _apply_os_filter(q, os_name, qax_os_map)
     if network_name:
         q = q.filter(VMInventory.network_name.contains(network_name))
     if vm_folder:
@@ -102,7 +119,7 @@ def list_all_vms(
     pages = ceil(total / size) if total > 0 else 0
     items = q.order_by(VMInventory.id).offset((page - 1) * size).limit(size).all()
     return PaginatedResponse(
-        items=[_enrich_vm(vm) for vm in items],
+        items=[_enrich_vm(vm, qax_os_map) for vm in items],
         total=total, page=page, size=size, pages=pages,
     )
 
@@ -118,21 +135,21 @@ def export_all_vms(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    qax_os_map = load_qax_os_map(db)
     q = db.query(VMInventory)
     if vcenter_id:
         q = q.filter(VMInventory.vcenter_id == vcenter_id)
     if search:
-        q = _apply_search_filter(q, VMInventory, search)
+        q = _apply_search_filter(q, VMInventory, search, qax_os_map)
     if power_state:
         q = q.filter(VMInventory.power_state == power_state)
-    if os_name:
-        q = q.filter(VMInventory.os_name.contains(os_name))
+    q = _apply_os_filter(q, os_name, qax_os_map)
     if network_name:
         q = q.filter(VMInventory.network_name.contains(network_name))
     if vm_folder:
         q = q.filter(VMInventory.vm_folder.contains(vm_folder))
     items = q.order_by(VMInventory.id).all()
-    enriched = [_enrich_vm(vm) for vm in items]
+    enriched = [_enrich_vm(vm, qax_os_map) for vm in items]
     headers = ["vCenter名称", "vCenter主机", "数据中心", "集群", "ESXi主机", "资源池", "文件夹",
                "虚拟机名称", "电源状态", "IP地址", "MAC地址", "网络", "VLAN",
                "操作系统", "CPU", "内存(GB)", "备注"]
@@ -356,13 +373,13 @@ def list_vcenter_vms(
     vc = db.query(VCenter).get(vcenter_id)
     if not vc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="vCenter 不存在")
+    qax_os_map = load_qax_os_map(db)
     q = db.query(VMInventory).filter(VMInventory.vcenter_id == vcenter_id)
     if search:
-        q = _apply_search_filter(q, VMInventory, search)
+        q = _apply_search_filter(q, VMInventory, search, qax_os_map)
     if power_state:
         q = q.filter(VMInventory.power_state == power_state)
-    if os_name:
-        q = q.filter(VMInventory.os_name.contains(os_name))
+    q = _apply_os_filter(q, os_name, qax_os_map)
     if network_name:
         q = q.filter(VMInventory.network_name.contains(network_name))
     if vm_folder:
@@ -371,7 +388,7 @@ def list_vcenter_vms(
     pages = ceil(total / size) if total > 0 else 0
     items = q.order_by(VMInventory.id).offset((page - 1) * size).limit(size).all()
     return PaginatedResponse(
-        items=[_enrich_vm(vm) for vm in items],
+        items=[_enrich_vm(vm, qax_os_map) for vm in items],
         total=total, page=page, size=size, pages=pages,
     )
 
@@ -390,19 +407,19 @@ def export_vcenter_vms(
     vc = db.query(VCenter).get(vcenter_id)
     if not vc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="vCenter 不存在")
+    qax_os_map = load_qax_os_map(db)
     q = db.query(VMInventory).filter(VMInventory.vcenter_id == vcenter_id)
     if search:
-        q = _apply_search_filter(q, VMInventory, search)
+        q = _apply_search_filter(q, VMInventory, search, qax_os_map)
     if power_state:
         q = q.filter(VMInventory.power_state == power_state)
-    if os_name:
-        q = q.filter(VMInventory.os_name.contains(os_name))
+    q = _apply_os_filter(q, os_name, qax_os_map)
     if network_name:
         q = q.filter(VMInventory.network_name.contains(network_name))
     if vm_folder:
         q = q.filter(VMInventory.vm_folder.contains(vm_folder))
     items = q.order_by(VMInventory.id).all()
-    enriched = [_enrich_vm(vm) for vm in items]
+    enriched = [_enrich_vm(vm, qax_os_map) for vm in items]
     headers = ["vCenter名称", "vCenter主机", "数据中心", "集群", "ESXi主机", "资源池", "文件夹",
                "虚拟机名称", "电源状态", "IP地址", "MAC地址", "网络", "VLAN",
                "操作系统", "CPU", "内存(GB)", "备注"]
@@ -433,11 +450,12 @@ def vm_filter_options(
             VMInventory.power_state != ""
         ).distinct().all() if r[0]
     ])
-    os_names = sorted([
-        r[0] for r in base.with_entities(VMInventory.os_name).filter(
+    qax_os_map = load_qax_os_map(db)
+    os_names = sorted(
+        {r[0] for r in base.with_entities(VMInventory.os_name).filter(
             VMInventory.os_name != ""
-        ).distinct().all() if r[0]
-    ])
+        ).distinct().all() if r[0]} | set(qax_os_map.values())
+    )
     networks = sorted([
         r[0] for r in base.with_entities(VMInventory.network_name).filter(
             VMInventory.network_name != ""

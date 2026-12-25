@@ -7,6 +7,7 @@ from app.database import get_db
 from app.api.deps import get_current_user, require_admin, require_admin_or_dept
 from app.models.user import User
 from app.models.department import Department
+from app.services.vm_os import load_qax_os_map, resolve_vm_os
 
 router = APIRouter(prefix="/assets", tags=["信息资产管理"])
 
@@ -91,6 +92,9 @@ def get_vm_filters(department_id: int = Query(None, description="按部门筛选
     os_names = db.execute(text(
         "SELECT DISTINCT os_name FROM vm_inventory WHERE os_name IS NOT NULL AND os_name != ''"
     )).fetchall()
+    qax_os_names = db.execute(text(
+        "SELECT DISTINCT operation_system FROM qax_servers WHERE operation_system IS NOT NULL AND operation_system != ''"
+    )).fetchall()
     networks = db.execute(text(
         "SELECT DISTINCT network_name FROM vm_inventory WHERE network_name IS NOT NULL AND network_name != ''"
     )).fetchall()
@@ -118,7 +122,7 @@ def get_vm_filters(department_id: int = Query(None, description="按部门筛选
         )).fetchall()
     return {
         "power_states": [r.power_state for r in power_states],
-        "os_names": [r.os_name for r in os_names],
+        "os_names": sorted({r[0] for r in os_names if r[0]} | {r[0] for r in qax_os_names if r[0]}),
         "networks": [r.network_name for r in networks],
         "folders": [r.vm_folder for r in folders],
     }
@@ -839,22 +843,8 @@ def _enrich_vms(db: Session, vm_rows: list) -> list[dict]:
             if ip and ":" not in ip:
                 vm_ips.add(ip)
 
-    # 椒图 OS
-    qax_os = {}
-    ip_list = list(vm_ips)
-    for i in range(0, len(ip_list), 30):
-        batch = ip_list[i:i + 30]
-        try:
-            rows = db.execute(
-                text("SELECT ipv4, os_name FROM qax_servers WHERE ipv4 IN :ips")
-                .bindparams(bindparam("ips", expanding=True)),
-                {"ips": batch},
-            ).fetchall()
-            for qr in rows:
-                if qr.os_name and qr.ipv4:
-                    qax_os[qr.ipv4.strip()] = qr.os_name
-        except Exception:
-            pass
+    # 椒图 OS 映射（统一规则：椒图优先，其次虚拟化采集 OS）
+    qax_os = load_qax_os_map(db)
 
     # F5 映射
     f5_data = {}
@@ -935,11 +925,7 @@ def _enrich_vms(db: Session, vm_rows: list) -> list[dict]:
                     best_ip = matching[0]
                     break
 
-        os_name = r.os_name or ""
-        for ip in vm_ips_r:
-            if ip in qax_os:
-                os_name = qax_os[ip]
-                break
+        os_name = resolve_vm_os(r.ip_address, r.os_name, qax_os)
 
         # 公网IP/域名：用 VM IP 和 VM 名称匹配
         f5_ips, f5_doms = set(), set()

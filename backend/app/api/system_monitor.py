@@ -1233,6 +1233,8 @@ def search_assets(
             )
         rows = base.order_by(VMInventory.vm_name).offset((page-1)*size).limit(size).all()
         total = base.count()
+        from app.services.vm_os import load_qax_os_map, resolve_vm_os
+        qax_os_map = load_qax_os_map(db)
         for r in rows:
             items.append({
                 "key": r.vm_name,
@@ -1241,7 +1243,7 @@ def search_assets(
                 "extra": r.power_state or "",
                 "folder": r.vm_folder or "",
                 "remark": r.remark or "",
-                "os": r.os_name or "",
+                "os": resolve_vm_os(r.ip_address, r.os_name, qax_os_map),
                 "role_hint": _guess_role(r.remark or ""),
             })
 

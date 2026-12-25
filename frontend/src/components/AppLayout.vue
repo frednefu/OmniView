@@ -307,6 +307,8 @@ const pageTitle = computed(() => {
     '/task-overview': '待办任务',
     '/task-overview/vms': '我的虚拟机安全状态',
     '/task-overview/vm': '虚拟机安全详情',
+    '/task-overview/systems': '我的信息系统',
+    '/task-overview/domains': '我的域名',
     '/switches': '交换机管理',
     '/vcenters': 'vCenter 管理',
     '/f5': 'F5 管理',

@@ -794,6 +794,15 @@ onMounted(async()=>{
   if (route.query.claimed === 'no') filterClaimed.value = 'no'
   if (route.query.search) search.value = route.query.search
   fetchList();try{const r=await api.get('/info-systems/supply-chain/names');vendorNames.value=r.data.items}catch{};loadDepts()
+  // 支持从待办任务点击编辑按钮直接打开发起编辑
+  if (route.query.edit) {
+    try {
+      const r = await api.get('/info-systems/by-id/' + route.query.edit)
+      openEdit(r.data)
+    } catch (e) {
+      ElMessage.error(e.response?.data?.detail || '加载信息系统失败')
+    }
+  }
 })
 </script>
 <style scoped>
