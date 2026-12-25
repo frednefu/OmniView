@@ -2,7 +2,7 @@
   <div class="qax-list">
     <div class="page-header">
       <h2>椒图管理</h2>
-      <div class="header-actions" v-if="authStore.isAdmin">
+      <div class="header-actions" v-if="authStore.can('qax','edit')">
         <el-dropdown trigger="click">
           <el-button type="warning" plain>
             批量操作<el-icon class="el-icon--right"><ArrowDown /></el-icon>
@@ -68,7 +68,7 @@
         <el-table-column label="操作" width="180" fixed="right">
           <template #default="{ row }">
             <el-button size="small" @click="$router.push(`/qax/${row.id}`)">详情</el-button>
-            <el-dropdown v-if="authStore.isAdmin" trigger="click" @command="(cmd) => handleCommand(cmd, row)">
+            <el-dropdown v-if="authStore.can('qax','edit')" trigger="click" @command="(cmd) => handleCommand(cmd, row)">
               <el-button size="small">
                 更多<el-icon class="el-icon--right"><ArrowDown /></el-icon>
               </el-button>

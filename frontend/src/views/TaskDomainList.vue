@@ -58,7 +58,7 @@
             <el-tooltip content="查看关联" placement="top">
               <el-button link type="primary" :icon="View" size="small" @click="openDetail(row)" />
             </el-tooltip>
-            <el-tooltip content="撤销认领" placement="top">
+            <el-tooltip v-if="authStore.can('assets','edit')" content="撤销认领" placement="top">
               <el-button link type="warning" :icon="RefreshLeft" size="small" @click="handleRevoke(row)" />
             </el-tooltip>
           </template>
@@ -106,8 +106,10 @@ import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowLeft, View, RefreshLeft } from '@element-plus/icons-vue'
 import { getPersonalOverview, revokeMyDomain } from '@/api/task-overview'
+import { useAuthStore } from '@/store/auth'
 
 const router = useRouter()
+const authStore = useAuthStore()
 const loading = ref(false)
 const items = ref([])
 const summary = ref({})

@@ -3,7 +3,7 @@
     <div class="page-header">
       <div class="header-left">
         <el-button text @click="router.push('/task-overview/vms')"><el-icon><ArrowLeft /></el-icon></el-button>
-        <h2>{{ vmName || '虚拟机安全详情' }}</h2>
+        <h2>{{ vmName || '虚拟机详情' }}</h2>
         <el-tag v-if="vm" :type="vm.power_state === 'poweredOn' ? 'success' : 'info'" size="small">
           {{ vm.power_state === 'poweredOn' ? '开机' : '关机' }}
         </el-tag>
@@ -33,6 +33,8 @@
                 <el-descriptions-item label="已用空间">{{ vm.used_gb ?? '-' }} GB</el-descriptions-item>
                 <el-descriptions-item label="资源池" :span="2">{{ vm.resource_pool || '-' }}</el-descriptions-item>
                 <el-descriptions-item label="文件夹" :span="2">{{ vm.vm_folder || '-' }}</el-descriptions-item>
+                <el-descriptions-item label="当前管理员" :span="2">{{ adminText }}</el-descriptions-item>
+                <el-descriptions-item label="负责人" :span="2">{{ ownerText }}</el-descriptions-item>
                 <el-descriptions-item label="备注" :span="2">{{ (vm.remark || '').trim() || '-' }}</el-descriptions-item>
                 <el-descriptions-item label="本地备注" :span="2">
                   <div class="local-remark-row">
@@ -290,6 +292,39 @@ const loading = ref(false)
 const vm = ref(null)
 const qaxServers = ref([])
 const alertStats = ref({})
+
+// 当前管理员（虚拟机认领人）与负责人（优先关联信息系统的负责人）信息
+const vmOwnerDisplay = computed(() => {
+  const v = vm.value
+  if (!v) return ''
+  const name = (v.owner_name || '').trim()
+  const gh = (v.owner_gh || '').trim()
+  if (!name && !gh) return ''
+  let text = name || gh
+  if (name && gh && !name.includes(gh)) text += `(${gh})`
+  if (v.owner_phone) text += ` ${v.owner_phone}`
+  return text
+})
+const adminText = computed(() => {
+  const v = vm.value
+  if (!v) return '-'
+  const own = vmOwnerDisplay.value
+  const mgrs = (v.system_managers || '').trim()
+  if (own && mgrs) {
+    const mgrNames = mgrs.split('、').map(s => s.split('(')[0].trim())
+    if (mgrNames.length === 1 && mgrNames[0] === (v.owner_name || '').trim()) return own
+    return `虚拟机管理员：${own}；关联系统管理员：${mgrs}`
+  }
+  if (own) return own
+  if (mgrs) return `关联系统管理员：${mgrs}`
+  return '未认领'
+})
+const ownerText = computed(() => {
+  const v = vm.value
+  if (!v) return '-'
+  if (v.system_owners) return v.system_owners
+  return vmOwnerDisplay.value || '-'
+})
 
 const alerts = ref([])
 const alertLoading = ref(false)

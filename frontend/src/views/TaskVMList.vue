@@ -93,10 +93,10 @@
         </el-table-column>
         <el-table-column label="操作" width="84" fixed="right">
           <template #default="{ row }">
-            <el-tooltip content="安全详情" placement="top">
+            <el-tooltip content="虚拟机详情" placement="top">
               <el-button link type="primary" :icon="View" size="small" @click="goDetail(row.vm_name)"/>
             </el-tooltip>
-            <el-tooltip content="撤销认领" placement="top">
+            <el-tooltip v-if="authStore.can('assets','edit')" content="撤销认领" placement="top">
               <el-button link type="warning" :icon="RefreshLeft" size="small" @click="revokeRow(row)"/>
             </el-tooltip>
           </template>
@@ -114,10 +114,12 @@
 import { ref, onMounted, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { ArrowLeft, View, RefreshLeft } from '@element-plus/icons-vue'
+import { useAuthStore } from '@/store/auth'
 import { getMyVMs, revokeMyVM } from '@/api/task-overview'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 const router = useRouter()
+const authStore = useAuthStore()
 const route = useRoute()
 
 const loading = ref(false)

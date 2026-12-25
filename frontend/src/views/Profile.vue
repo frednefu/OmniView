@@ -17,9 +17,10 @@
           <el-form-item label="用户名"><el-input :model-value="authStore.user?.username" disabled /></el-form-item>
           <el-form-item label="工号"><el-input :model-value="authStore.user?.gh" disabled /></el-form-item>
           <el-form-item label="角色">
-            <el-tag :type="authStore.isAdmin?'danger':authStore.user?.role==='dept_admin'?'warning':'info'" size="small">
-              {{ authStore.isAdmin?'管理员':authStore.user?.role==='dept_admin'?'部门管理员':'普通用户' }}
+            <el-tag :type="authStore.isAdmin?'danger':authStore.isDeptAdmin?'warning':'info'" size="small">
+              {{ authStore.activeRole?.name || (authStore.isAdmin ? '系统管理员' : authStore.isDeptAdmin ? '部门管理员' : '普通用户') }}
             </el-tag>
+            <span v-if="authStore.roles.length > 1" class="role-tip">已分配 {{ authStore.roles.length }} 个角色，可在右上角账号菜单切换当前角色</span>
           </el-form-item>
           <el-form-item label="所属部门">
             <el-input :model-value="authStore.user?.department_name||'未分配'" disabled />
@@ -258,6 +259,7 @@ async function handleChangePassword() {
 .page-header { margin-bottom: 24px; }
 .page-header h2 { margin: 0; font-size: 22px; font-weight: 700; }
 .profile-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; max-width: 960px; }
+.role-tip { margin-left: 8px; font-size: 12px; color: #909399; }
 @media (max-width: 768px) { .profile-grid { grid-template-columns: 1fr; } }
 .avatar-section { display: flex; align-items: center; }
 </style>

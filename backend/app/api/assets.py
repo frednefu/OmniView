@@ -1,32 +1,27 @@
 """信息资产管理 — 部门资产查询、未关联资产、搜索。"""
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
-from sqlalchemy import text, bindparam
+from sqlalchemy import text, bindparam, or_
 
 from app.database import get_db
 from app.api.deps import get_current_user, require_admin, require_admin_or_dept
 from app.models.user import User
 from app.models.department import Department
 from app.services.vm_os import load_qax_os_map, resolve_vm_os
+from app.services.rbac_service import get_data_scope, get_scope_visible_dept_ids, get_unit_dept_ids
 
 router = APIRouter(prefix="/assets", tags=["信息资产管理"])
 
 
 def _is_admin_user(u) -> bool:
-    if hasattr(u, "role"):
-        r = u.role
-        v = r.value if hasattr(r, "value") else r
-        return v == "admin"
-    return False
+    from app.services.rbac_service import is_active_admin
+    return is_active_admin(u)
 
 
 def _is_dept_admin_or_admin(u) -> bool:
-    """管理员或部门管理员。"""
-    if hasattr(u, "role"):
-        r = u.role
-        v = r.value if hasattr(r, "value") else r
-        return v in ("admin", "dept_admin")
-    return False
+    """当前生效角色为管理员/部门级管理员。"""
+    from app.services.rbac_service import is_active_admin_or_dept
+    return is_active_admin_or_dept(u)
 
 
 def _get_sub_dept_ids(db: Session, dept_id: int) -> list[int]:
@@ -129,40 +124,11 @@ def get_vm_filters(department_id: int = Query(None, description="按部门筛选
 
 
 def _get_visible_dept_ids(db: Session, user: User) -> set[int] | None:
-    """获取用户可见的部门 ID 集合。admin 返回 None（全部可见）。
-    普通用户：从所属部门向上找到处级单位，然后向下收集所有子部门。"""
-    if user.role.value == "admin" if hasattr(user.role, "value") else user.role == "admin":
-        return None
-    dept = user.department
-    if not dept or not dept.dwbm:
+    """按 RBAC 数据权限（assets）返回可见部门 ID 集合；None 表示全校可见。"""
+    scope = get_data_scope(db, user, "assets")
+    if scope is None:
         return set()
-
-    all_depts = db.execute(text("SELECT id, dwbm, lsdwh FROM departments")).fetchall()
-    dept_map = {d.dwbm: d for d in all_depts}
-    children_map = {}
-    for d in all_depts:
-        children_map.setdefault(d.lsdwh or "__root__", []).append(d.id)
-
-    # 向上追溯到处级单位：lsdwh 长度=2 的是根的直接下级，其上上级即为处级
-    current = dept
-    while current.lsdwh and current.lsdwh in dept_map:
-        parent = dept_map[current.lsdwh]
-        # 当 parent 的 lsdwh 长度=2 时，parent 是根直属，current 是处级
-        if parent.lsdwh and len(parent.lsdwh) <= 2:
-            break
-        current = parent
-
-    # current 现在是处级单位，收集其及所有子部门
-    def collect(dwbm, result):
-        result.add(dept_map[dwbm].id)
-        for child_id in children_map.get(dwbm, []):
-            child_dwbm = next((d.dwbm for d in all_depts if d.id == child_id), None)
-            if child_dwbm:
-                collect(child_dwbm, result)
-
-    visible = set()
-    collect(current.dwbm, visible)
-    return visible
+    return get_scope_visible_dept_ids(db, user, scope)
 
 
 @router.post("/sync")
@@ -998,28 +964,35 @@ def get_dept_vms(
     current_user: User = Depends(get_current_user),
 ):
     visible_depts = _get_visible_dept_ids(db, current_user)
-    # 非管理员只能看到自己认领的 + 未认领的
+    scope = get_data_scope(db, current_user, "assets") or "self"
+    # 数据范围为「本人」时：本人认领 + 关联到本人管理信息系统的数据 + 未认领（认领流程）
     owner_filter = ""
-    if not _is_admin_user(current_user):
-        if _is_dept_admin_or_admin(current_user):
-            owner_filter = ""  # 部门管理员可见本部门及未认领
-        else:
-            owner_filter = f"AND (a.owner_user_id = {current_user.id} OR a.owner_user_id IS NULL)"
+    if scope == "self":
+        gh_esc = str(current_user.gh or current_user.id).replace("\\", "\\\\").replace("'", "''")
+        linked_vm_sub = (
+            "SELECT l.asset_key FROM system_asset_links l JOIN info_systems s ON s.id = l.info_system_id "
+            f"WHERE l.asset_type = 'vm' AND s.manager_gh = '{gh_esc}'"
+        )
+        owner_filter = (
+            f"AND (a.owner_user_id = {current_user.id} OR a.owner_user_id IS NULL "
+            f"OR v.vm_name IN ({linked_vm_sub}))"
+        )
     if dept_id == -2:
         # 全部 VM（管理员视图）
         q = db.execute(text(
             f"SELECT v.*, a.department_id, a.owner_user_id, a.claim_status, a.claimed_by, a.claimed_at, "
-            "d.dwmc as dept_name, COALESCE(u.name, u.username) as owner_name, "
+            "d.dwmc as dept_name, COALESCE(u.name, u.username) as owner_name, u.department_id as owner_dept_id, "
             "vc.name as vcenter_name FROM vm_inventory v "
             "LEFT JOIN asset_inventory a ON v.vm_name = a.vm_name "
             "LEFT JOIN departments d ON a.department_id = d.id "
             "LEFT JOIN users u ON a.owner_user_id = u.id "
-            "LEFT JOIN vcenters vc ON v.vcenter_id = vc.id"
+            "LEFT JOIN vcenters vc ON v.vcenter_id = vc.id "
+            f"WHERE 1=1 {owner_filter}"
         ))
     elif dept_id == 0:
         q = db.execute(text(
             f"SELECT v.*, a.department_id, a.owner_user_id, a.claim_status, a.claimed_by, a.claimed_at, "
-            "d.dwmc as dept_name, COALESCE(u.name, u.username) as owner_name, "
+            "d.dwmc as dept_name, COALESCE(u.name, u.username) as owner_name, u.department_id as owner_dept_id, "
             "vc.name as vcenter_name FROM vm_inventory v "
             "LEFT JOIN asset_inventory a ON v.vm_name = a.vm_name "
             "LEFT JOIN departments d ON a.department_id = d.id "
@@ -1030,24 +1003,39 @@ def get_dept_vms(
     else:
         sub_ids = _get_sub_dept_ids(db, dept_id)
         placeholders = ",".join(str(s) for s in sub_ids)
+        where_dept = "1=1" if scope in ("dept", "unit") else f"a.department_id IN ({placeholders})"
         q = db.execute(text(
             f"SELECT v.*, a.department_id, a.owner_user_id, a.claim_status, a.claimed_by, a.claimed_at, "
-            f"d.dwmc as dept_name, COALESCE(u.name, u.username) as owner_name, "
+            f"d.dwmc as dept_name, COALESCE(u.name, u.username) as owner_name, u.department_id as owner_dept_id, "
             f"vc.name as vcenter_name FROM vm_inventory v "
             f"LEFT JOIN asset_inventory a ON v.vm_name = a.vm_name "
             f"LEFT JOIN departments d ON a.department_id = d.id "
             f"LEFT JOIN users u ON a.owner_user_id = u.id "
             f"LEFT JOIN vcenters vc ON v.vcenter_id = vc.id "
-            f"WHERE a.department_id IN ({placeholders}) {owner_filter}"
+            f"WHERE {where_dept} {owner_filter}"
         ))
 
     rows = q.fetchall()
+
+    def _row_in_scope(r):
+        return (r.department_id in visible_depts) or (getattr(r, "owner_dept_id", None) in visible_depts)
+
     if visible_depts is not None:
         if dept_id == 0:
-            # 未关联资产：未归属部门的数据对所有用户可见（属于待认领范围）
-            rows = [r for r in rows if r.department_id is None or r.department_id in visible_depts]
+            # 未关联资产：无部门无负责人的数据属于公共待认领池，各数据范围均可查看
+            rows = [r for r in rows
+                    if _row_in_scope(r) or (r.department_id is None and getattr(r, "owner_dept_id", None) is None)]
+        elif dept_id == -2:
+            rows = [r for r in rows if _row_in_scope(r)]
+        elif scope in ("dept", "unit"):
+            # 本部门/本单位：本范围全部用户的数据（按资产部门或负责人所属部门识别）+ 所选组织节点下数据
+            requested_ids = set(_get_sub_dept_ids(db, dept_id))
+            rows = [r for r in rows
+                    if _row_in_scope(r) and (
+                        r.department_id in requested_ids or getattr(r, "owner_dept_id", None) in requested_ids
+                    )]
         else:
-            rows = [r for r in rows if r.department_id in visible_depts]
+            rows = [r for r in rows if _row_in_scope(r)]
     all_items = _enrich_vms(db, rows)
     # 本地备注（加密存储）：仅虚拟机管理员（认领人本人）和系统管理员可查看
     try:
@@ -1178,6 +1166,8 @@ def get_dept_domains(
     current_user: User = Depends(get_current_user),
 ):
     visible = _get_visible_dept_ids(db, current_user)
+    scope = get_data_scope(db, current_user, "assets") or "self"
+    from app.models.user import User as _U
     if dept_id == 0:
         linked_ips = set()
         if visible is not None:
@@ -1257,16 +1247,23 @@ def get_dept_domains(
         # 补充信息系统域名（与物理表去重）
         _supplement_is_domains(db, results, dept_id)
     else:
-        if visible is not None and dept_id not in visible:
-            return {"items": [], "total": 0}
         sub_ids = _get_sub_dept_ids(db, dept_id)
-        placeholders = ",".join(str(s) for s in sub_ids)
+        requested_set = set(sub_ids)
+        if scope == "all":
+            effective_depts = requested_set
+        else:
+            effective_depts = (visible or set()) & requested_set
+        if not effective_depts:
+            return {"items": [], "total": 0}
+        placeholders = ",".join(str(int(s)) for s in effective_depts)
         vm_rows = db.execute(text(
             f"SELECT v.ip_address, v.vm_name, v.id, COALESCE(u.name, u.username) as owner_name, "
             f"d.dwmc as dept_name FROM vm_inventory v "
-            f"LEFT JOIN users u ON v.owner_user_id = u.id "
-            f"LEFT JOIN departments d ON v.department_id = d.id "
-            f"WHERE v.department_id IN ({placeholders})"
+            f"LEFT JOIN asset_inventory a ON v.vm_name = a.vm_name "
+            f"LEFT JOIN users u ON a.owner_user_id = u.id "
+            f"LEFT JOIN departments d ON a.department_id = d.id "
+            f"WHERE a.department_id IN ({placeholders}) OR u.department_id IN ({placeholders}) "
+            f"OR v.department_id IN ({placeholders})"
         )).fetchall()
         vm_ips = set()
         vm_by_ip = {}
@@ -1300,9 +1297,10 @@ def get_dept_domains(
         phys_rows = db.execute(text(
             f"SELECT di.domain_name, di.record_type, di.ip_address, di.owner_name, di.owner_user_id, "
             f"di.department_id, di.claim_status, d.dwmc as dept_name "
-            f"FROM domain_inventory di LEFT JOIN departments d ON di.department_id=d.id "
-            f"WHERE di.department_id IN ({placeholders}) AND di.owner_user_id IS NOT NULL "
-            f"AND di.claim_status != 'unlinked'"
+            f"FROM domain_inventory di LEFT JOIN users ou ON di.owner_user_id=ou.id "
+            f"LEFT JOIN departments d ON di.department_id=d.id "
+            f"WHERE (di.department_id IN ({placeholders}) OR ou.department_id IN ({placeholders})) "
+            f"AND di.owner_user_id IS NOT NULL AND di.claim_status != 'unlinked'"
         )).fetchall()
         for r in phys_rows:
             key = r.domain_name.lower() if r.domain_name else ""
@@ -1323,8 +1321,9 @@ def get_dept_domains(
         dept_di_rows = db.execute(text(
             f"SELECT di.domain_name, di.record_type, di.ip_address, di.owner_name, di.owner_user_id, "
             f"di.department_id, di.claim_status, di.source_type, di.vm_name, d.dwmc as dept_name "
-            f"FROM domain_inventory di LEFT JOIN departments d ON di.department_id=d.id "
-            f"WHERE di.department_id IN ({placeholders})"
+            f"FROM domain_inventory di LEFT JOIN users ou ON di.owner_user_id=ou.id "
+            f"LEFT JOIN departments d ON di.department_id=d.id "
+            f"WHERE di.department_id IN ({placeholders}) OR ou.department_id IN ({placeholders})"
         )).fetchall()
         for r in dept_di_rows:
             key = r.domain_name.lower() if r.domain_name else ""
@@ -1343,6 +1342,36 @@ def get_dept_domains(
             })
             seen_doms.add(key)
 
+        # 按数据范围 + 所选组织节点交集过滤域名归属（部门内用户认领/信息系统/虚拟机关联）
+        from app.models.info_system import InfoSystem as _IS2
+        allowed_names = set()
+        for d in all_domains:
+            if (d.get("ip_address") or "").strip() in vm_ips:
+                allowed_names.add((d.get("domain_name") or "").lower())
+        _u_dept = {r[0]: r[1] for r in db.query(_U.id, _U.department_id).all()}
+        _gh_dept = {r[1]: r[2] for r in db.query(_U.id, _U.gh, _U.department_id).all() if r[1]}
+        for r in db.query(DomainInventory.domain_name, DomainInventory.department_id, DomainInventory.owner_user_id).all():
+            if (r.department_id in effective_depts) or (_u_dept.get(r.owner_user_id) in effective_depts):
+                allowed_names.add((r.domain_name or "").lower())
+        for sr in db.query(_IS2).all():
+            in_scope = (
+                sr.dept_id in effective_depts
+                or _gh_dept.get(str(sr.manager_gh or "")) in effective_depts
+                or _u_dept.get(sr.created_by) in effective_depts
+                or _u_dept.get(sr.claimed_by) in effective_depts
+            )
+            if not in_scope:
+                continue
+            for tok in (sr.domain or "").replace(",", " ").replace(";", " ").replace("，", " ").split():
+                dom = tok.strip().lower()
+                for pfx in ("https://", "http://"):
+                    if dom.startswith(pfx):
+                        dom = dom[len(pfx):]
+                dom = dom.split("/")[0].split(":")[0]
+                if dom:
+                    allowed_names.add(dom)
+        results = [d for d in results if (d.get("domain_name") or "").lower() in allowed_names]
+
     if search:
         kw = search.lower()
         results = [d for d in results if kw in d["domain_name"].lower() or kw in (d["ip_address"] or "").lower()
@@ -1355,10 +1384,29 @@ def get_dept_domains(
         results = [d for d in results if not d.get("owner_user_id")]
     if status:
         results = [d for d in results if (d.get("claim_status") or "") == status]
-    # 普通用户只能看到本人认领+未认领；部门管理员可见部门内全部+未认领
-    if not _is_admin_user(current_user):
-        if not _is_dept_admin_or_admin(current_user):
-            results = [d for d in results if not d.get("owner_user_id") or d.get("owner_user_id") == current_user.id]
+    # 数据范围为「本人」时只能看到本人认领+未认领；其他范围可见部门/单位/全校数据
+    if scope == "self":
+        # 本人认领 + 关联到本人管理信息系统的域名 + 未认领
+        from app.models.info_system import InfoSystem as _IS
+        gh_me = str(current_user.gh or current_user.id)
+        my_domains = set()
+        for _sys in db.query(_IS).filter(_IS.manager_gh == gh_me).all():
+            for _d in (_sys.domain or "").replace(";", ",").replace("，", ",").replace(" ", ",").split(","):
+                _d = _d.strip().lower()
+                for _p in ("https://", "http://"):
+                    if _d.startswith(_p):
+                        _d = _d[len(_p):]
+                _d = _d.split("/")[0].split(":")[0]
+                if _d:
+                    my_domains.add(_d)
+        _link_rows = db.execute(text(
+            "SELECT l.asset_key FROM system_asset_links l JOIN info_systems s ON s.id=l.info_system_id "
+            "WHERE l.asset_type='domain' AND s.manager_gh=:gh"
+        ), {"gh": gh_me}).fetchall()
+        my_domains.update((r[0] or "").strip().lower() for r in _link_rows if r[0])
+        results = [d for d in results
+                   if (not d.get("owner_user_id")) or d.get("owner_user_id") == current_user.id
+                   or (d.get("domain_name") or "").lower() in my_domains]
 
     results.sort(key=lambda x: (x.get("domain_name") or "").lower())
     total = len(results)
@@ -1375,25 +1423,50 @@ def get_dept_systems(
     """按部门获取信息系统列表。dept_id=0 返回未关联部门的系统。"""
     from app.models.info_system import InfoSystem
     q = db.query(InfoSystem)
-    # 普通用户：本单位 + (自己是管理员 或 未分配)；部门管理员：本处级单位全部
-    if not _is_admin_user(current_user):
-        # 未关联资产（dept_id=0）：未归属部门的数据对所有用户可见，不按部门过滤
-        if dept_id != 0:
-            visible = _get_visible_dept_ids(db, current_user)
-            if visible is not None:
-                q = q.filter(InfoSystem.dept_id.in_(visible))
-            else:
-                dept = getattr(current_user, 'department_id', None)
-                if dept:
-                    q = q.filter((InfoSystem.dept_id == dept) | (InfoSystem.dept_id == None))
-        if not _is_dept_admin_or_admin(current_user):
-            uid = str(current_user.gh or current_user.id)
-            q = q.filter((InfoSystem.manager_gh == uid) | (InfoSystem.manager_gh == None) | (InfoSystem.manager_gh == ""))
+    from app.models.user import User as _U
+    # 按 RBAC 数据权限（info_systems）过滤：本人 / 本部门 / 本单位 / 全校；
+    # 同时识别系统所属部门与管理员/创建人/认领人所属部门，并按所选组织节点取交集
+    scope = get_data_scope(db, current_user, "info_systems") or "self"
+    uid_str = str(current_user.gh or current_user.id)
     if dept_id == 0:
         q = q.filter((InfoSystem.dept_id == None) | (InfoSystem.dept_id == 0))
-    elif dept_id > 0:
-        sub_ids = _get_sub_dept_ids(db, dept_id)
-        q = q.filter(InfoSystem.dept_id.in_(sub_ids))
+        if scope == "self":
+            q = q.filter(or_(
+                InfoSystem.manager_gh == uid_str,
+                InfoSystem.manager_gh == None,
+                InfoSystem.manager_gh == "",
+                InfoSystem.created_by == current_user.id,
+                InfoSystem.claimed_by == current_user.id,
+            ))
+    else:
+        if scope == "all":
+            allowed_depts = set(_get_sub_dept_ids(db, dept_id)) if dept_id > 0 else None
+        else:
+            allowed_depts = get_scope_visible_dept_ids(db, current_user, scope) or set()
+            if dept_id > 0:
+                allowed_depts = allowed_depts & set(_get_sub_dept_ids(db, dept_id))
+        if allowed_depts is not None:
+            if not allowed_depts:
+                q = q.filter(InfoSystem.id == -1)
+            else:
+                urows = db.query(_U.gh, _U.id).filter(_U.department_id.in_(list(allowed_depts))).all()
+                ghs = [r[0] for r in urows if r[0]]
+                uids = [r[1] for r in urows]
+                conds = [InfoSystem.dept_id.in_(list(allowed_depts))]
+                if ghs:
+                    conds.append(InfoSystem.manager_gh.in_(ghs))
+                if uids:
+                    conds.append(InfoSystem.created_by.in_(uids))
+                    conds.append(InfoSystem.claimed_by.in_(uids))
+                q = q.filter(or_(*conds))
+        if scope == "self":
+            q = q.filter(or_(
+                InfoSystem.manager_gh == uid_str,
+                InfoSystem.manager_gh == None,
+                InfoSystem.manager_gh == "",
+                InfoSystem.created_by == current_user.id,
+                InfoSystem.claimed_by == current_user.id,
+            ))
     if search:
         q = q.filter(
             InfoSystem.system_name.contains(search) |
@@ -1442,7 +1515,7 @@ def search_assets(
     if not kw:
         return {"items": results}
 
-    is_admin = current_user.role.value == "admin" if hasattr(current_user.role, "value") else current_user.role == "admin"
+    is_admin = _is_admin_user(current_user)
     visible = _get_visible_dept_ids(db, current_user)
 
     vm_q = db.execute(text(

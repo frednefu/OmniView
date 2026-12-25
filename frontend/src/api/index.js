@@ -11,6 +11,11 @@ api.interceptors.request.use((config) => {
   const token = localStorage.getItem('token')
   if (token) {
     config.headers.Authorization = `Bearer ${token}`
+    // 账号菜单中切换的当前生效角色：整个系统所有页面按该角色获取授权
+    const activeRole = localStorage.getItem('activeRole')
+    if (activeRole) {
+      config.headers['X-Active-Role'] = activeRole
+    }
   }
   return config
 })

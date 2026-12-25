@@ -196,10 +196,10 @@
             </el-table-column>
             <el-table-column label="操作" width="84" fixed="right">
               <template #default="{ row }">
-                <el-tooltip content="安全详情" placement="top">
+                <el-tooltip content="虚拟机详情" placement="top">
                   <el-button link type="primary" :icon="View" size="small" @click="goVMDetail(row.vm_name)"/>
                 </el-tooltip>
-                <el-tooltip content="撤销认领" placement="top">
+                <el-tooltip v-if="authStore.can('assets','edit')" content="撤销认领" placement="top">
                   <el-button link type="warning" :icon="RefreshLeft" size="small" @click="handleRevokeVM(row)"/>
                 </el-tooltip>
               </template>
@@ -241,7 +241,7 @@
               <template #default="{ row }">
                 <span class="sys-name-cell">
                   <span class="sys-name-text">{{ row.system_name }}</span>
-                  <el-tooltip content="编辑信息系统" placement="top">
+                  <el-tooltip v-if="authStore.can('info_systems','edit')" content="编辑信息系统" placement="top">
                     <el-button class="sys-edit-btn" link type="primary" :icon="Edit" size="small" @click.stop="goEditSystem(row)" />
                   </el-tooltip>
                 </span>
@@ -264,9 +264,10 @@
             <el-table-column prop="vendor_name" label="建设单位" min-width="150" show-overflow-tooltip />
             <el-table-column label="关联虚拟机" width="120" align="center">
               <template #default="{ row }">
-                <el-link v-if="row.vm_count > 0" type="primary" :underline="false" @click="goSystemLink(row)">
+                <el-link v-if="row.vm_count > 0 && authStore.can('monitor_link','view')" type="primary" :underline="false" @click="goSystemLink(row)">
                   {{ row.vm_count }} 台
                 </el-link>
+                <span v-else-if="row.vm_count > 0">{{ row.vm_count }} 台</span>
                 <span v-else class="sub-text">0 台</span>
               </template>
             </el-table-column>
@@ -277,13 +278,13 @@
             </el-table-column>
             <el-table-column label="操作" width="108" fixed="right">
               <template #default="{ row }">
-                <el-tooltip content="资产关联" placement="top">
+                <el-tooltip v-if="authStore.can('monitor_link','edit')" content="资产关联" placement="top">
                   <el-button link type="success" :icon="Link" size="small" @click="goSystemLink(row)"/>
                 </el-tooltip>
-                <el-tooltip content="查看" placement="top">
+                <el-tooltip v-if="authStore.can('monitor_link','view')" content="查看" placement="top">
                   <el-button link type="primary" :icon="View" size="small" @click="goSystemLink(row)"/>
                 </el-tooltip>
-                <el-tooltip content="撤销认领" placement="top">
+                <el-tooltip v-if="authStore.can('info_systems','edit')" content="撤销认领" placement="top">
                   <el-button link type="warning" :icon="RefreshLeft" size="small" @click="handleRevokeSystem(row)"/>
                 </el-tooltip>
               </template>
@@ -354,7 +355,7 @@
                 <el-tooltip content="查看关联" placement="top">
                   <el-button link type="primary" :icon="View" size="small" @click="openLinkDialog(row.domain_name, row.vms, row.f5_chain)"/>
                 </el-tooltip>
-                <el-tooltip content="撤销认领" placement="top">
+                <el-tooltip v-if="authStore.can('assets','edit')" content="撤销认领" placement="top">
                   <el-button link type="warning" :icon="RefreshLeft" size="small" @click="handleRevokeDomain(row)"/>
                 </el-tooltip>
               </template>

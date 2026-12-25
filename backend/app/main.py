@@ -24,7 +24,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import Response
 from sqlalchemy import inspect, text
 
-from app.database import engine, Base
+from app.database import engine, Base, SessionLocal
 from app.models import User, Switch, ScanResult, RouteTable, ScanLog, Subnet, History, VCenter, VMInventory, EsxiHost, Datastore, Department, StaffInfo, ApiConfig, AssetInventory, SharedLink, OperationLog, BackupJob, BackupHistory
 from app.models.subnet_subscription import SubnetSubscription
 from app.models.subnet_hidden import SubnetHidden
@@ -258,6 +258,16 @@ async def lifespan(app: FastAPI):
             conn.commit()
     except Exception:
         pass
+    # 初始化 RBAC 默认角色与权限（幂等）
+    try:
+        from app.services.rbac_service import seed_rbac
+        _rbac_db = SessionLocal()
+        try:
+            seed_rbac(_rbac_db)
+        finally:
+            _rbac_db.close()
+    except Exception:
+        pass
     start_scheduler()
     yield
     shutdown_scheduler()
@@ -273,8 +283,170 @@ if _cors_origins:
         allow_origins=_cors_origins,
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type"],
+        allow_headers=["Authorization", "Content-Type", "X-Active-Role"],
     )
+
+# ── RBAC 权限中间件：按菜单/页面权限（查看/编辑/删除）统一拦截 API ──
+
+def _resolve_permission_key(method: str, path: str):
+    """将 API 路径映射到权限目录中的统一权限 key；返回 None 表示不在此中间件拦截范围。"""
+    if not path.startswith("/api"):
+        return None
+    p = path[4:] or "/"
+    # 公共/认证/内部接口
+    if p.startswith("/auth") or p.startswith("/version") or p.startswith("/health"):
+        return None
+    if p.startswith("/shared-links/shared"):
+        return None
+    if p.startswith("/preferences") or p.startswith("/rbac"):
+        return None
+    if p.startswith("/sys/staff"):
+        return None
+    if p.startswith("/sys/departments"):
+        # 部门树/部门人员查询供各表单下拉使用，登录即可；增删改由 departments 权限控制
+        if method.upper() in ("GET", "HEAD", "OPTIONS"):
+            return None
+        return "departments"
+    if p.startswith("/workers"):
+        import re as _re
+        if p == "/workers/register" or _re.match(r"^/workers/\d+/(heartbeat|deregister)$", p):
+            return None
+        return "workers"
+    if p.startswith("/dashboard"):
+        return "dashboard"
+    if p.startswith("/task-overview"):
+        if p == "/task-overview/links" and method.upper() not in ("GET", "HEAD", "OPTIONS"):
+            return "system_settings"
+        return "task_overview"
+    if p.startswith("/asset-profile") or p.startswith("/search"):
+        return "asset_profile"
+    if p.startswith("/monitor"):
+        if p.startswith("/monitor/overview"):
+            return "monitor_overview"
+        return "monitor_link"
+    if p.startswith("/assets"):
+        return "assets"
+    if p.startswith("/info-systems"):
+        return "info_systems"
+    if p.startswith("/results"):
+        return "network_results"
+    if p.startswith("/routes"):
+        return "network_routes"
+    if p.startswith("/subnets"):
+        return "network_subnets"
+    if p.startswith("/ops/dns"):
+        return "dns_ops"
+    if p.startswith("/ops/f5"):
+        return "f5_ops"
+    if p.startswith("/switches"):
+        return "switches"
+    if p.startswith("/vcenters"):
+        return "vcenters"
+    if p.startswith("/f5"):
+        return "f5"
+    if p.startswith("/zdns"):
+        return "zdns"
+    if p.startswith("/qax"):
+        return "qax"
+    if p.startswith("/dingjia"):
+        return "dingjia"
+    if p.startswith("/scan-logs"):
+        return "scan_logs"
+    if p.startswith("/history"):
+        return "history"
+    if p.startswith("/operation-logs"):
+        return "operation_logs"
+    if p.startswith("/backup"):
+        return "system_backup"
+    if p.startswith("/sys/api-config"):
+        return "api_config"
+    if p.startswith("/shared-links"):
+        return "shared_links"
+    if p.startswith("/users"):
+        return "accounts"
+    if p.startswith("/system"):
+        if "scheduler" in p:
+            return "scheduler"
+        return "system_settings"
+    return None
+
+
+@app.middleware("http")
+async def rbac_permission_middleware(request: Request, call_next):
+    """统一鉴权中间件：
+    1. 解析请求头 X-Active-Role（前端账号菜单切换的角色），在当前请求上下文设置生效角色；
+    2. 按生效角色的权限目录校验 API 的查看/编辑/删除权限。
+    """
+    path = request.url.path
+    method = request.method.upper()
+    key = _resolve_permission_key(method, path)
+    auth = request.headers.get("authorization", "")
+    from fastapi.responses import JSONResponse
+    from app.utils.security import decode_access_token
+    from app.services.rbac_service import (
+        get_effective_permissions, resolve_active_role,
+        set_active_role_context, reset_active_role_context,
+    )
+    ctx_tokens = None
+    db = None
+    try:
+        payload = None
+        if auth.lower().startswith("bearer "):
+            payload = decode_access_token(auth.split(" ", 1)[1].strip())
+
+        if key:
+            # 受权限目录保护的接口：必须有效登录
+            if not payload or payload.get("sub") is None:
+                return JSONResponse(status_code=401, content={"detail": "未登录或登录已过期"})
+        user = None
+        if payload and payload.get("sub") is not None:
+            db = SessionLocal()
+            try:
+                user = db.query(User).filter(User.id == int(payload["sub"])).first()
+            except Exception:
+                user = None
+            if user and user.is_active:
+                requested_role = request.headers.get("x-active-role")
+                if requested_role:
+                    role = resolve_active_role(db, user, requested_role)
+                    if role is not None:
+                        ctx_tokens = set_active_role_context(role.id, role.code)
+                        request.state.active_role_id = role.id
+                        request.state.active_role_code = role.code
+                if key:
+                    perms = get_effective_permissions(db, user)
+                    if method in ("GET", "HEAD", "OPTIONS"):
+                        action = "view"
+                    elif method == "DELETE" or (
+                        method == "POST" and any(seg in path for seg in ("/batch-delete", "/delete", "/reset-all", "/clear-all"))
+                    ):
+                        action = "delete"
+                    else:
+                        action = "edit"
+                    p = perms.get(key)
+                    if action == "delete":
+                        # 删除操作必须同时具备编辑权限（无编辑权限只能查询）
+                        allowed = bool(p and p.get("delete") and p.get("edit"))
+                    else:
+                        allowed = bool(p and p.get(action))
+                    request.state.rbac_allowed = allowed
+                    request.state.rbac_key = key
+                    request.state.rbac_action = action
+                    if not allowed:
+                        role_name = getattr(request.state, "active_role_code", "") or ""
+                        extra = f"，当前角色：{role_name}" if role_name else ""
+                        return JSONResponse(status_code=403, content={
+                            "detail": f"当前角色无权执行该操作（{key}:{action}）{extra}，请联系管理员授权"
+                        })
+            elif key:
+                return JSONResponse(status_code=401, content={"detail": "用户不存在或已禁用"})
+        return await call_next(request)
+    finally:
+        if ctx_tokens is not None:
+            reset_active_role_context(ctx_tokens)
+        if db is not None:
+            db.close()
+
 
 # 操作日志中间件 — 记录所有 API 调用
 @app.middleware("http")

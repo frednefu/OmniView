@@ -3,7 +3,7 @@
     <div class="page-header">
       <h2>ICP备案信息维护</h2>
       <div class="header-actions">
-        <template v-if="authStore.isAdmin">
+        <template v-if="authStore.can('icp','edit')">
           <el-button @click="triggerImport">导入Excel</el-button>
           <input ref="fileInput" type="file" accept=".xlsx" style="display:none" @change="onFileChange" />
           <el-button type="primary" @click="handleExport">导出Excel</el-button>
@@ -24,7 +24,7 @@
       <el-table-column prop="record_date" label="备案日期" width="120" sortable />
       <el-table-column label="操作" width="100" fixed="right">
         <template #default="{row}">
-          <template v-if="authStore.isAdmin || row.created_by === authStore.user?.id">
+          <template v-if="authStore.can('icp','edit') || row.created_by === authStore.user?.id">
             <el-tooltip content="编辑"><el-button link type="primary" :icon="Edit" size="small" @click="openEdit(row)"/></el-tooltip>
             <el-tooltip content="删除"><el-button link type="danger" :icon="Delete" size="small" @click="handleDelete(row)"/></el-tooltip>
           </template>

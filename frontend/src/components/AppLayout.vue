@@ -18,183 +18,181 @@
         active-text-color="var(--sidebar-text-active)"
         @select="mobileNavOpen = false"
       >
-        <template v-if="authStore.isAdmin">
-          <el-menu-item index="/dashboard">
-            <el-icon><HomeFilled /></el-icon>
-            <span>仪表盘</span>
-            <el-tag size="small" type="warning" class="menu-badge">管理员</el-tag>
-          </el-menu-item>
-        </template>
-        <template v-else>
-          <el-menu-item index="/dashboard">
-            <el-icon><HomeFilled /></el-icon>
-            <span>仪表盘</span>
-          </el-menu-item>
-        </template>
-        <el-menu-item index="/task-overview">
+        <el-menu-item v-if="can('dashboard')" index="/dashboard">
+          <el-icon><HomeFilled /></el-icon>
+          <span>仪表盘</span>
+          <el-tag v-if="authStore.isAdmin" size="small" type="warning" class="menu-badge">管理员</el-tag>
+        </el-menu-item>
+        <el-menu-item v-if="can('task_overview')" index="/task-overview">
           <el-icon><List /></el-icon>
           <span>待办任务</span>
         </el-menu-item>
-        <el-menu-item index="/asset-profile">
+        <el-menu-item v-if="can('asset_profile')" index="/asset-profile">
           <el-icon><DataAnalysis /></el-icon>
           <span>资产画像</span>
         </el-menu-item>
 
-        <el-sub-menu index="/monitor">
+        <el-sub-menu v-if="can('monitor_overview') || can('monitor_link')" index="/monitor">
           <template #title>
             <el-icon><Monitor /></el-icon>
             <span>系统监控</span>
           </template>
-          <el-menu-item index="/monitor/overview">
+          <el-menu-item v-if="can('monitor_overview')" index="/monitor/overview">
             <el-icon><DataBoard /></el-icon>
             <span>监控总览</span>
           </el-menu-item>
-          <el-menu-item index="/monitor/link">
+          <el-menu-item v-if="can('monitor_link')" index="/monitor/link">
             <el-icon><Connection /></el-icon>
             <span>资产关联</span>
           </el-menu-item>
         </el-sub-menu>
-        <el-sub-menu index="/sys/info">
+
+        <el-sub-menu v-if="can('assets') || can('info_systems') || can('djdj') || can('icp') || can('supply_chain')" index="/sys/info">
           <template #title>
             <el-icon><DataBoard /></el-icon>
             <span>信息资产管理</span>
           </template>
-          <el-menu-item index="/sys/assets">信息资产总览</el-menu-item>
-          <el-menu-item index="/sys/info-systems">信息系统维护</el-menu-item>
-          <el-menu-item index="/sys/djdj">等保信息维护</el-menu-item>
-          <el-menu-item index="/sys/icp">ICP备案维护</el-menu-item>
-          <el-menu-item index="/sys/supply-chain">供应链信息维护</el-menu-item>
+          <el-menu-item v-if="can('assets')" index="/sys/assets">信息资产总览</el-menu-item>
+          <el-menu-item v-if="can('info_systems')" index="/sys/info-systems">信息系统维护</el-menu-item>
+          <el-menu-item v-if="can('djdj')" index="/sys/djdj">等保信息维护</el-menu-item>
+          <el-menu-item v-if="can('icp')" index="/sys/icp">ICP备案维护</el-menu-item>
+          <el-menu-item v-if="can('supply_chain')" index="/sys/supply-chain">供应链信息维护</el-menu-item>
         </el-sub-menu>
 
-        <el-sub-menu index="/sys/network">
+        <el-sub-menu v-if="can('network_results') || can('network_routes') || can('network_subnets')" index="/sys/network">
           <template #title>
             <el-icon><Connection /></el-icon>
             <span>网络资产信息</span>
           </template>
-          <el-menu-item index="/results">
+          <el-menu-item v-if="can('network_results')" index="/results">
             <el-icon><List /></el-icon>
             <span>IP地址信息</span>
           </el-menu-item>
-          <el-menu-item index="/routes">
+          <el-menu-item v-if="can('network_routes')" index="/routes">
             <el-icon><Connection /></el-icon>
             <span>路由信息</span>
           </el-menu-item>
-          <el-menu-item index="/subnets">
+          <el-menu-item v-if="can('network_subnets')" index="/subnets">
             <el-icon><Grid /></el-icon>
             <span>地址段信息</span>
           </el-menu-item>
         </el-sub-menu>
 
-        <el-sub-menu index="/sys/ops" v-if="authStore.isAdmin">
+        <el-sub-menu v-if="can('f5_ops') || can('dns_ops')" index="/sys/ops">
           <template #title>
             <el-icon><Setting /></el-icon>
             <span>系统运维</span>
           </template>
-          <el-menu-item index="/sys/ops/f5">
+          <el-menu-item v-if="can('f5_ops')" index="/sys/ops/f5">
             <el-icon><Connection /></el-icon>
             <span>F5运维</span>
           </el-menu-item>
+          <el-menu-item v-if="can('dns_ops')" index="/sys/ops/dns">
+            <el-icon><Link /></el-icon>
+            <span>DNS运维</span>
+          </el-menu-item>
         </el-sub-menu>
 
-        <el-sub-menu index="/sys/asset-mgmt" v-if="authStore.isAdmin">
+        <el-sub-menu v-if="can('switches') || can('vcenters') || can('f5') || can('zdns') || can('qax') || can('dingjia') || can('scan_monitor')" index="/sys/asset-mgmt">
           <template #title>
             <el-icon><Monitor /></el-icon>
             <span>集成管理</span>
           </template>
-          <el-menu-item index="/switches">
+          <el-menu-item v-if="can('switches')" index="/switches">
             <el-icon><Monitor /></el-icon>
             <span>交换机管理</span>
           </el-menu-item>
-          <el-menu-item index="/vcenters">
+          <el-menu-item v-if="can('vcenters')" index="/vcenters">
             <el-icon><Cloudy /></el-icon>
             <span>vCenter 管理</span>
           </el-menu-item>
-          <el-menu-item index="/f5">
+          <el-menu-item v-if="can('f5')" index="/f5">
             <el-icon><Connection /></el-icon>
             <span>F5 管理</span>
           </el-menu-item>
-          <el-menu-item index="/zdns">
+          <el-menu-item v-if="can('zdns')" index="/zdns">
             <el-icon><Link /></el-icon>
             <span>ZDNS 管理</span>
           </el-menu-item>
-          <el-menu-item index="/qax">
+          <el-menu-item v-if="can('qax')" index="/qax">
             <el-icon><Monitor /></el-icon>
             <span>椒图管理</span>
           </el-menu-item>
-          <el-menu-item index="/dingjia">
+          <el-menu-item v-if="can('dingjia')" index="/dingjia">
             <el-icon><FolderOpened /></el-icon>
             <span>鼎甲备份管理</span>
           </el-menu-item>
-          <el-menu-item index="/scan-monitor">
+          <el-menu-item v-if="can('scan_monitor')" index="/scan-monitor">
             <el-icon><TrendCharts /></el-icon>
             <span>扫描监控</span>
           </el-menu-item>
         </el-sub-menu>
 
-        <el-sub-menu index="/sys/logs" v-if="authStore.isAdmin">
+        <el-sub-menu v-if="can('operation_logs') || can('scan_logs') || can('history')" index="/sys/logs">
           <template #title>
             <el-icon><Tickets /></el-icon>
             <span>日志信息</span>
           </template>
-          <el-menu-item index="/sys/operation-logs">
+          <el-menu-item v-if="can('operation_logs')" index="/sys/operation-logs">
             <el-icon><Tickets /></el-icon>
             <span>操作日志</span>
           </el-menu-item>
-          <el-menu-item index="/scan-logs">
+          <el-menu-item v-if="can('scan_logs')" index="/scan-logs">
             <el-icon><Tickets /></el-icon>
             <span>任务日志</span>
           </el-menu-item>
-          <el-menu-item index="/history">
+          <el-menu-item v-if="can('history')" index="/history">
             <el-icon><Clock /></el-icon>
             <span>历史记录</span>
           </el-menu-item>
         </el-sub-menu>
 
-        <template v-if="authStore.isAdmin">
-          <el-sub-menu index="/sys">
-            <template #title>
-              <el-icon><Setting /></el-icon>
-              <span>系统管理</span>
-            </template>
-            <el-menu-item index="/sys/settings">
-              <el-icon><Setting /></el-icon>
-              <span>系统配置</span>
-            </el-menu-item>
-            <el-menu-item index="/sys/api-config">
-              <el-icon><Coin /></el-icon>
-              <span>API 配置</span>
-            </el-menu-item>
-            <el-menu-item index="/sys/shared-links">
-              <el-icon><Link /></el-icon>
-              <span>外链管理</span>
-            </el-menu-item>
-            <el-menu-item index="/sys/departments">
-              <el-icon><OfficeBuilding /></el-icon>
-              <span>组织机构管理</span>
-            </el-menu-item>
-            <el-menu-item index="/sys/roles" class="menu-item-wip" @click.prevent>
-              <el-icon><Avatar /></el-icon>
-              <span>角色管理</span>
-              <el-tag size="small" type="info" class="menu-badge">待开发</el-tag>
-            </el-menu-item>
-            <el-menu-item index="/sys/accounts">
-              <el-icon><UserFilled /></el-icon>
-              <span>账号管理</span>
-            </el-menu-item>
-            <el-menu-item index="/sys/workers">
-              <el-icon><Cpu /></el-icon>
-              <span>Worker 管理</span>
-            </el-menu-item>
-            <el-menu-item index="/sys/backup">
-              <el-icon><FolderOpened /></el-icon>
-              <span>系统备份</span>
-            </el-menu-item>
-            <el-menu-item index="/sys/scheduler">
-              <el-icon><Timer /></el-icon>
-              <span>定时任务监控</span>
-            </el-menu-item>
-          </el-sub-menu>
-        </template>
+        <el-sub-menu v-if="can('system_settings') || can('api_config') || can('shared_links') || can('departments') || can('role_manage') || can('permission_manage') || can('accounts') || can('workers') || can('system_backup') || can('scheduler')" index="/sys">
+          <template #title>
+            <el-icon><Setting /></el-icon>
+            <span>系统管理</span>
+          </template>
+          <el-menu-item v-if="can('system_settings')" index="/sys/settings">
+            <el-icon><Setting /></el-icon>
+            <span>系统配置</span>
+          </el-menu-item>
+          <el-menu-item v-if="can('api_config')" index="/sys/api-config">
+            <el-icon><Coin /></el-icon>
+            <span>API 配置</span>
+          </el-menu-item>
+          <el-menu-item v-if="can('shared_links')" index="/sys/shared-links">
+            <el-icon><Link /></el-icon>
+            <span>外链管理</span>
+          </el-menu-item>
+          <el-menu-item v-if="can('departments')" index="/sys/departments">
+            <el-icon><OfficeBuilding /></el-icon>
+            <span>组织机构管理</span>
+          </el-menu-item>
+          <el-menu-item v-if="can('role_manage')" index="/sys/roles">
+            <el-icon><Avatar /></el-icon>
+            <span>角色管理</span>
+          </el-menu-item>
+          <el-menu-item v-if="can('permission_manage')" index="/sys/permissions">
+            <el-icon><Lock /></el-icon>
+            <span>授权管理</span>
+          </el-menu-item>
+          <el-menu-item v-if="can('accounts')" index="/sys/accounts">
+            <el-icon><UserFilled /></el-icon>
+            <span>账号管理</span>
+          </el-menu-item>
+          <el-menu-item v-if="can('workers')" index="/sys/workers">
+            <el-icon><Cpu /></el-icon>
+            <span>Worker 管理</span>
+          </el-menu-item>
+          <el-menu-item v-if="can('system_backup')" index="/sys/backup">
+            <el-icon><FolderOpened /></el-icon>
+            <span>系统备份</span>
+          </el-menu-item>
+          <el-menu-item v-if="can('scheduler')" index="/sys/scheduler">
+            <el-icon><Timer /></el-icon>
+            <span>定时任务监控</span>
+          </el-menu-item>
+        </el-sub-menu>
       </el-menu>
 
       <div class="sidebar-footer" v-show="!isCollapse">
@@ -242,11 +240,35 @@
                 </el-avatar>
               </span>
               <span class="username">{{ authStore.user?.name || authStore.user?.username }}({{ authStore.user?.gh || authStore.user?.username }})</span>
+              <el-tag v-if="authStore.activeRole" size="small" effect="plain" class="user-role-tag">{{ authStore.activeRole.name }}</el-tag>
               <el-icon class="arrow-icon"><ArrowDown /></el-icon>
             </span>
             <template #dropdown>
-              <el-dropdown-menu>
-                <el-dropdown-item @click="$router.push('/profile')">
+              <el-dropdown-menu class="user-dropdown-menu">
+                <el-dropdown-item disabled>
+                  <span class="dropdown-label">当前角色</span>
+                </el-dropdown-item>
+                <template v-if="authStore.roles.length > 1">
+                  <el-dropdown-item
+                    v-for="r in authStore.roles"
+                    :key="r.id"
+                    :disabled="switchingRole"
+                    @click="handleSwitchRole(r.id)"
+                  >
+                    <span class="role-option" :class="{ active: Number(r.id) === Number(authStore.activeRoleId) }">
+                      <el-icon><Check v-if="Number(r.id) === Number(authStore.activeRoleId)" /><User v-else /></el-icon>
+                      <span>{{ r.name }}</span>
+                      <span v-if="Number(r.id) === Number(authStore.activeRoleId)" class="role-current">当前</span>
+                    </span>
+                  </el-dropdown-item>
+                </template>
+                <el-dropdown-item v-else disabled>
+                  <span class="role-option active">
+                    <el-icon><Check /></el-icon>
+                    <span>{{ authStore.activeRole?.name || '普通用户' }}</span>
+                  </span>
+                </el-dropdown-item>
+                <el-dropdown-item divided @click="$router.push('/profile')">
                   <el-icon><Setting /></el-icon>个人设置
                 </el-dropdown-item>
                 <el-dropdown-item divided @click="handleLogout">
@@ -286,11 +308,23 @@ const avatarSrc = computed(() => {
   return url + sep + 'v=' + ver
 })
 const ringClass = computed(() => {
-  const role = authStore.user?.role
-  if (role === 'admin') return 'ring-admin'
-  if (role === 'dept_admin') return 'ring-dept'
+  const code = authStore.activeRole?.code || authStore.user?.role
+  if (code === 'admin') return 'ring-admin'
+  if (code === 'dept_admin' || code === 'unit_admin') return 'ring-dept'
   return ''
 })
+const switchingRole = ref(false)
+async function handleSwitchRole(roleId) {
+  if (switchingRole.value) return
+  if (Number(roleId) === Number(authStore.activeRoleId)) return
+  switchingRole.value = true
+  try {
+    await authStore.switchRole(roleId)
+  } finally {
+    switchingRole.value = false
+  }
+}
+const can = (key, action = 'view') => authStore.can(key, action)
 const isCollapse = ref(false)
 const mobileNavOpen = ref(false)
 const searchText = ref('')
@@ -306,7 +340,7 @@ const pageTitle = computed(() => {
     '/dashboard': '仪表盘',
     '/task-overview': '待办任务',
     '/task-overview/vms': '我的虚拟机安全状态',
-    '/task-overview/vm': '虚拟机安全详情',
+    '/task-overview/vm': '虚拟机详情',
     '/task-overview/systems': '我的信息系统',
     '/task-overview/domains': '我的域名',
     '/switches': '交换机管理',
@@ -325,6 +359,8 @@ const pageTitle = computed(() => {
     '/search': '搜索结果',
     '/dingjia': '鼎甲备份管理',
     '/sys/settings': '系统配置',
+    '/sys/roles': '角色管理',
+    '/sys/permissions': '授权管理',
     '/sys/api-config': 'API 配置',
     '/sys/assets': '信息资产管理',
     '/sys/info-systems': '信息系统维护',
@@ -337,6 +373,7 @@ const pageTitle = computed(() => {
     '/sys/backup': '系统备份',
     '/sys/scheduler': '定时任务监控',
     '/sys/ops/f5': 'F5运维',
+    '/sys/ops/dns': 'DNS运维',
     '/monitor/overview': '监控总览',
     '/monitor/link': '资产关联',
   }
@@ -367,6 +404,8 @@ function handleLogout() {
 watch(() => route.path, () => { mobileNavOpen.value = false })
 
 onMounted(async () => {
+  // 刷新当前用户角色/权限信息（RBAC）
+  if (authStore.token) { try { await authStore.fetchUser() } catch { /* */ } }
   try {
     const data = await getVersion()
     appVersion.value = data.version
@@ -541,6 +580,37 @@ onMounted(async () => {
   font-weight: 500;
 }
 
+.user-role-tag {
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.role-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 120px;
+}
+.role-option.active {
+  color: var(--color-primary);
+  font-weight: 600;
+}
+.role-current {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 400;
+  padding: 0 6px;
+  border-radius: 8px;
+  background: rgba(15, 118, 110, 0.12);
+  color: var(--color-primary);
+}
+.dropdown-label {
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+
 .arrow-icon {
   font-size: 12px;
   color: var(--color-text-muted);
@@ -596,6 +666,7 @@ onMounted(async () => {
   .navbar { padding: 0 10px; }
   .search-input { display: none; }
   .username { display: none; }
+  .user-role-tag { display: none; }
   .arrow-icon { display: none; }
   .breadcrumb-sep { margin: 0 2px; }
   .main-content { padding: 12px 10px 28px; }

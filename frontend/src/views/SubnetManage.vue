@@ -3,7 +3,7 @@
     <div class="page-header">
       <h2>地址段管理</h2>
       <div style="display:flex;gap:8px">
-        <el-button v-if="!authStore.isAdmin" @click="openSubDialog">订阅管理</el-button>
+        <el-button v-if="!authStore.can('network_subnets','edit')" @click="openSubDialog">订阅管理</el-button>
         <el-button type="primary" @click="openDialog()"><el-icon><Plus /></el-icon>添加地址段</el-button>
       </div>
     </div>
@@ -11,7 +11,7 @@
       <el-input v-model="search" placeholder="搜索名称/CIDR/网关" clearable style="width:220px" @keyup.enter="fetchSubnets" @clear="fetchSubnets">
         <template #append><el-button :icon="Search" @click="fetchSubnets"/></template>
       </el-input>
-      <el-select v-if="authStore.isAdmin" v-model="filterUser" placeholder="维护账号" clearable style="width:120px" @change="fetchSubnets">
+      <el-select v-if="authStore.can('network_subnets','edit')" v-model="filterUser" placeholder="维护账号" clearable style="width:120px" @change="fetchSubnets">
         <el-option v-for="u in userOptions" :key="u.id" :label="u.name" :value="u.id"/>
       </el-select>
       <span style="color:#909399;font-size:13px;line-height:32px;white-space:nowrap">共 {{ total }} 条</span>
@@ -32,18 +32,18 @@
       <el-table-column prop="created_by_name" label="维护账号" width="110">
         <template #default="{ row }">
           <span>{{ row.created_by_name }}</span>
-          <el-tag v-if="!authStore.isAdmin && row.created_by !== authStore.user?.id" size="small" type="warning" style="margin-left:4px">订阅</el-tag>
+          <el-tag v-if="!authStore.can('network_subnets','edit') && row.created_by !== authStore.user?.id" size="small" type="warning" style="margin-left:4px">订阅</el-tag>
         </template>
       </el-table-column>
       <el-table-column label="操作" width="180" fixed="right">
         <template #default="{ row }">
-          <template v-if="authStore.isAdmin || row.created_by === authStore.user?.id || row.created_by == null">
+          <template v-if="authStore.can('network_subnets','edit') || row.created_by === authStore.user?.id || row.created_by == null">
             <el-button size="small" @click="openDialog(row)">编辑</el-button>
             <el-popconfirm title="确定删除此地址段？" @confirm="handleDelete(row.id)">
               <template #reference><el-button size="small" type="danger">删除</el-button></template>
             </el-popconfirm>
           </template>
-          <template v-else-if="!authStore.isAdmin">
+          <template v-else-if="!authStore.can('network_subnets','edit')">
             <el-tooltip :content="row.hidden ? '仪表盘隐藏中，点击展示' : '仪表盘可见，点击隐藏'">
               <el-button size="small" @click="toggleSubShow(row)">
                 {{ row.hidden ? '— 隐藏' : '👁 展示' }}
@@ -241,7 +241,7 @@ async function toggleSubShow(row) {
   } catch { /* ignore */ }
 }
 
-onMounted(()=>{fetchSubnets();if(authStore.isAdmin)loadUsers()})
+onMounted(()=>{fetchSubnets();if(authStore.can('network_subnets','edit'))loadUsers()})
 </script>
 <style scoped>
 .page{padding:20px}

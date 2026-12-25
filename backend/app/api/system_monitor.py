@@ -101,21 +101,27 @@ def _get_user_dept_ids(user, db: Session) -> set[int] | None:
 
 
 def _filter_systems_by_user(query, user, db: Session):
-    """按用户权限过滤信息系统查询"""
-    role = getattr(user, 'role', 'user') if hasattr(user, 'role') else 'user'
-    if role == 'admin':
-        return query  # 全可见
-    if role == 'dept_admin':
-        # 部门管理员：本部门及子部门 + 自己认领的
-        dept_ids = _get_user_dept_ids(user, db)
-        if dept_ids:
-            return query.filter(
-                (InfoSystem.dept_id.in_(dept_ids)) |
-                (InfoSystem.manager_gh == str(user.gh or user.id))
-            )
-    # 普通用户：仅自己认领的
-    user_gh = str(user.gh or user.id)
-    return query.filter(InfoSystem.manager_gh == user_gh)
+    """按 RBAC 数据权限（info_systems）过滤信息系统查询。"""
+    from app.services.rbac_service import get_data_scope, get_scope_visible_dept_ids
+    scope = get_data_scope(db, user, "info_systems") or "self"
+    if scope == "all":
+        return query
+    if scope == "dept":
+        if getattr(user, "department_id", None):
+            return query.filter(InfoSystem.dept_id == user.department_id)
+        return query.filter(InfoSystem.id == -1)
+    visible = get_scope_visible_dept_ids(db, user, scope)
+    q = query.filter(InfoSystem.dept_id.in_(list(visible or set()) or [-1]))
+    if scope == "self":
+        user_gh = str(user.gh or user.id)
+        q = q.filter(
+            (InfoSystem.manager_gh == user_gh) |
+            (InfoSystem.manager_gh == None) |
+            (InfoSystem.manager_gh == "") |
+            (InfoSystem.created_by == user.id) |
+            (InfoSystem.claimed_by == user.id)
+        )
+    return q
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -172,14 +178,16 @@ def list_system_assets(
     sys = db.query(InfoSystem).filter(InfoSystem.id == system_id).first()
     if not sys:
         raise HTTPException(404, "信息系统不存在")
-    role = getattr(current_user, 'role', 'user') if hasattr(current_user, 'role') else 'user'
-    if role != 'admin':
+    from app.services.rbac_service import get_data_scope, get_scope_visible_dept_ids
+    scope = get_data_scope(db, current_user, "info_systems") or "self"
+    if scope != "all":
         user_gh = str(current_user.gh or current_user.id)
-        if role == 'dept_admin':
-            dept_ids = _get_user_dept_ids(current_user, db)
-            allowed = (sys.dept_id and dept_ids and sys.dept_id in dept_ids) or (sys.manager_gh == user_gh)
+        if scope == "self":
+            allowed = (sys.manager_gh == user_gh) or (sys.created_by == current_user.id)
+        elif scope == "dept":
+            allowed = (sys.dept_id == getattr(current_user, "department_id", None))
         else:
-            allowed = (sys.manager_gh == user_gh)
+            allowed = sys.dept_id in (get_scope_visible_dept_ids(db, current_user, scope) or set())
         if not allowed:
             raise HTTPException(403, "无权访问该系统")
 

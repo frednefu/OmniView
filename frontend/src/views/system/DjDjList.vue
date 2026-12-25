@@ -3,7 +3,7 @@
     <div class="page-header">
       <h2>等保信息维护</h2>
       <div class="header-actions">
-        <template v-if="authStore.isAdmin">
+        <template v-if="authStore.can('djdj','edit')">
           <el-button @click="triggerImport">导入Excel</el-button>
           <input ref="fileInput" type="file" accept=".xlsx" style="display:none" @change="onFileChange" />
           <el-button type="primary" @click="handleExport">导出Excel</el-button>
@@ -15,7 +15,7 @@
       <el-input v-model="search" placeholder="搜索系统名称/备案编号" clearable style="width:260px" @keyup.enter="fetchList" @clear="fetchList">
         <template #append><el-button :icon="Search" @click="fetchList" /></template>
       </el-input>
-      <el-button v-if="authStore.isAdmin && selectedIds.length>0" type="danger" @click="handleBatchDelete">批量删除 ({{selectedIds.length}})</el-button>
+      <el-button v-if="authStore.can('djdj','edit') && selectedIds.length>0" type="danger" @click="handleBatchDelete">批量删除 ({{selectedIds.length}})</el-button>
       <span style="color:#909399;font-size:13px;line-height:32px">共 {{total}} 条</span>
     </div>
     <el-table ref="tableRef" :data="items" v-loading="loading" stripe size="small" @selection-change="onSelect" @row-click="onRowClick">
@@ -33,7 +33,7 @@
       <el-table-column prop="record_date" label="备案日期" width="120" />
       <el-table-column label="操作" width="100" fixed="right">
         <template #default="{row}">
-          <template v-if="authStore.isAdmin || row.created_by === authStore.user?.id">
+          <template v-if="authStore.can('djdj','edit') || row.created_by === authStore.user?.id">
             <el-tooltip content="编辑"><el-button link type="primary" :icon="Edit" size="small" @click="openEdit(row)"/></el-tooltip>
             <el-tooltip content="删除"><el-button link type="danger" :icon="Delete" size="small" @click="handleDelete(row)"/></el-tooltip>
           </template>

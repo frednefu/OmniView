@@ -9,24 +9,46 @@ from app.models.subnet_hidden import SubnetHidden
 from app.models.route_table import RouteTable
 from app.schemas.subnet import SubnetCreate, SubnetUpdate, SubnetOut
 from app.api.deps import get_current_user, require_admin
+from app.services.rbac_service import get_data_scope, get_scope_visible_dept_ids
 
 router = APIRouter(prefix="/subnets", tags=["地址段"])
 
 
 def _is_admin(u):
-    if hasattr(u, "role"):
-        r = u.role
-        v = r.value if hasattr(r, "value") else r
-        return v == "admin"
-    return False
+    from app.services.rbac_service import is_active_admin
+    return is_active_admin(u)
 
 
 def _is_dept_admin_or_admin(u):
-    if hasattr(u, "role"):
-        r = u.role
-        v = r.value if hasattr(r, "value") else r
-        return v in ("admin", "dept_admin")
-    return False
+    from app.services.rbac_service import is_active_admin_or_dept
+    return is_active_admin_or_dept(u)
+
+
+def _subnet_view_creator_ids(db: Session, current_user, scope: str):
+    """地址段（直接数据源）数据范围 → 可查看的创建人用户 ID 集合；None 表示不限。"""
+    if scope == "all":
+        return None
+    if scope == "self":
+        ids = {current_user.id}
+        subs = db.query(SubnetSubscription.target_user_id).filter(
+            SubnetSubscription.subscriber_id == current_user.id
+        ).all()
+        ids.update(s.target_user_id for s in subs)
+        return ids
+    dept_ids = get_scope_visible_dept_ids(db, current_user, scope) or set()
+    if not dept_ids:
+        return set()
+    from app.models.user import User
+    return {r[0] for r in db.query(User.id).filter(User.department_id.in_(list(dept_ids))).all()}
+
+
+def _subnet_edit_creator_ids(db: Session, current_user, scope: str):
+    """地址段编辑/删除范围：本人仅本人创建；部门/单位范围为本范围用户创建。"""
+    if scope == "all":
+        return None
+    if scope == "self":
+        return {current_user.id}
+    return _subnet_view_creator_ids(db, current_user, scope) or set()
 
 
 @router.get("/creators")
@@ -132,6 +154,10 @@ def get_subnet(subnet_id: int, db: Session = Depends(get_db), current_user=Depen
     sn = db.query(Subnet).get(subnet_id)
     if not sn:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="地址段不存在")
+    scope = get_data_scope(db, current_user, "network_subnets") or "self"
+    allowed = _subnet_view_creator_ids(db, current_user, scope)
+    if allowed is not None and sn.created_by not in allowed:
+        raise HTTPException(status_code=403, detail="无权访问该地址段")
     return SubnetOut.model_validate(sn)
 
 
@@ -143,16 +169,13 @@ def list_subnets(page: int = Query(1, ge=1), size: int = Query(20, ge=1, le=100)
                  created_by: int = Query(None),
                  db: Session = Depends(get_db), current_user=Depends(get_current_user)):
     q = db.query(Subnet)
-    if not _is_admin(current_user):
-        # 本人创建 + 已订阅用户的地址段
-        subscribed_ids = {current_user.id}
-        subs = db.query(SubnetSubscription.target_user_id).filter(
-            SubnetSubscription.subscriber_id == current_user.id
-        ).all()
-        subscribed_ids.update(s.target_user_id for s in subs)
-        q = q.filter(Subnet.created_by.in_(subscribed_ids))
-    elif created_by:
-        q = q.filter(Subnet.created_by == created_by)
+    scope = get_data_scope(db, current_user, "network_subnets") or "self"
+    if scope == "all":
+        if created_by:
+            q = q.filter(Subnet.created_by == created_by)
+    else:
+        allowed_creators = _subnet_view_creator_ids(db, current_user, scope)
+        q = q.filter(Subnet.created_by.in_(list(allowed_creators or set()) or [-1]))
     # 管理员不传 created_by 时显示全部数据
     if search:
         q = q.filter(Subnet.name.contains(search) | Subnet.subnet_cidr.contains(search) | Subnet.gateway.contains(search))
@@ -176,7 +199,7 @@ def list_subnets(page: int = Query(1, ge=1), size: int = Query(20, ge=1, le=100)
         user_map = {u.id: u.name or u.username for u in users}
     # 批量查询隐藏状态（仅当前用户）
     hidden_ids = set()
-    if not _is_admin(current_user):
+    if True:
         hidden_rows = db.query(SubnetHidden.subnet_id).filter(
             SubnetHidden.user_id == current_user.id,
             SubnetHidden.subnet_id.in_([s.id for s in items])
@@ -216,8 +239,10 @@ def update_subnet(subnet_id: int, body: SubnetUpdate, db: Session = Depends(get_
     sn = db.query(Subnet).get(subnet_id)
     if not sn:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="地址段不存在")
-    if not _is_admin(current_user) and sn.created_by != current_user.id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="只能编辑自己创建的地址段")
+    scope = get_data_scope(db, current_user, "network_subnets") or "self"
+    allowed = _subnet_edit_creator_ids(db, current_user, scope)
+    if allowed is not None and sn.created_by not in allowed:
+        raise HTTPException(status_code=403, detail="无权编辑该地址段")
     for key, val in body.model_dump(exclude_unset=True).items():
         setattr(sn, key, val)
     db.commit()
@@ -230,8 +255,10 @@ def delete_subnet(subnet_id: int, db: Session = Depends(get_db), current_user=De
     sn = db.query(Subnet).get(subnet_id)
     if not sn:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="地址段不存在")
-    if not _is_admin(current_user) and sn.created_by != current_user.id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="只能删除自己创建的地址段")
+    scope = get_data_scope(db, current_user, "network_subnets") or "self"
+    allowed = _subnet_edit_creator_ids(db, current_user, scope)
+    if allowed is not None and sn.created_by not in allowed:
+        raise HTTPException(status_code=403, detail="无权删除该地址段")
     db.delete(sn)
     db.commit()
     return {"message": "地址段已删除"}

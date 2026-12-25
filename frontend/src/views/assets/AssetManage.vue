@@ -115,12 +115,12 @@
                 </el-select>
                 <el-button type="primary" size="small" @click="vmPage=1;loadVMs()">查询</el-button>
                 <el-button size="small" :icon="Setting" @click="openVmColumnDialog">字段筛选</el-button>
-                <el-button type="success" size="small" :disabled="selectedVMs.length===0" @click="handleClaim">认领资产</el-button>
-                <el-button type="warning" size="small" :disabled="selectedVMs.length===0" @click="handleRevoke">撤销认领</el-button>
-                <el-button type="danger" size="small" :disabled="selectedVMs.length===0" @click="handleCancelClaim">申请注销</el-button>
-                <el-button size="small" :disabled="selectedVMs.length===0" @click="handleUncancelClaim">撤销注销</el-button>
-                <el-button v-if="authStore.isDeptAdmin" type="primary" size="small" :disabled="selectedVMs.length===0" @click="showAssignDialog(selectedVMs)">指派选中</el-button>
-                <el-button v-if="authStore.isAdmin" type="danger" plain size="small" :disabled="deletableSelectedCount===0" @click="handleDeleteVMs">删除已删除VM</el-button>
+                <el-button v-if="authStore.can('assets','edit')" type="success" size="small" :disabled="selectedVMs.length===0" @click="handleClaim">认领资产</el-button>
+                <el-button v-if="authStore.can('assets','edit')" type="warning" size="small" :disabled="selectedVMs.length===0" @click="handleRevoke">撤销认领</el-button>
+                <el-button v-if="authStore.can('assets','edit')" type="danger" size="small" :disabled="selectedVMs.length===0" @click="handleCancelClaim">申请注销</el-button>
+                <el-button v-if="authStore.can('assets','edit')" size="small" :disabled="selectedVMs.length===0" @click="handleUncancelClaim">撤销注销</el-button>
+                <el-button v-if="authStore.can('assets','edit')" type="primary" size="small" :disabled="selectedVMs.length===0" @click="showAssignDialog(selectedVMs)">指派选中</el-button>
+                <el-button v-if="authStore.can('assets','delete')" type="danger" plain size="small" :disabled="deletableSelectedCount===0" @click="handleDeleteVMs">删除已删除VM</el-button>
               </div>
               <div class="total-info">共 {{ vmTotal }} 条，已选 {{ selectedVMs.length }} 条</div>
               <el-table ref="vmTableRef" :data="vmList" v-loading="vmLoading" stripe size="small" max-height="calc(100vh - 400px)" @selection-change="onVMSelect" @row-click="onVMRowClick" @sort-change="onVMSort" :default-sort="{prop:'resource_pool',order:'ascending'}" :row-class-name="rowClass">
@@ -222,10 +222,10 @@
                   <el-option label="已认领" value="yes"/><el-option label="未认领" value="no"/>
                 </el-select>
                 <el-button type="primary" size="small" @click="domainPage=1;loadDomains()">查询</el-button>
-                <el-button type="success" size="small" :disabled="selectedDomains.length===0" @click="handleDomainClaim">认领域名</el-button>
-                <el-button type="warning" size="small" :disabled="selectedDomains.length===0" @click="handleDomainRevoke">撤销认领</el-button>
-                <el-button type="danger" size="small" :disabled="selectedDomains.length===0" @click="handleDomainCancel">申请注销</el-button>
-                <el-button size="small" :disabled="selectedDomains.length===0" @click="handleDomainUncancel">撤销注销</el-button>
+                <el-button v-if="authStore.can('assets','edit')" type="success" size="small" :disabled="selectedDomains.length===0" @click="handleDomainClaim">认领域名</el-button>
+                <el-button v-if="authStore.can('assets','edit')" type="warning" size="small" :disabled="selectedDomains.length===0" @click="handleDomainRevoke">撤销认领</el-button>
+                <el-button v-if="authStore.can('assets','edit')" type="danger" size="small" :disabled="selectedDomains.length===0" @click="handleDomainCancel">申请注销</el-button>
+                <el-button v-if="authStore.can('assets','edit')" size="small" :disabled="selectedDomains.length===0" @click="handleDomainUncancel">撤销注销</el-button>
                 <el-button v-if="authStore.isDeptAdmin" type="primary" size="small" :disabled="selectedDomains.length===0" @click="assignDomains">指派选中</el-button>
               </div>
               <div class="total-info">共 {{ domainTotal }} 条，已选 {{ selectedDomains.length }} 条</div>
@@ -281,10 +281,10 @@
                   <el-option label="已认领" value="yes"/><el-option label="未认领" value="no"/>
                 </el-select>
                 <el-button type="primary" size="small" @click="sysPage=1;loadSystems()">查询</el-button>
-                <el-button type="success" size="small" :disabled="selectedSys.length===0" @click="handleSysClaim">认领</el-button>
-                <el-button type="warning" size="small" :disabled="selectedSys.length===0" @click="handleSysRevoke">撤销认领</el-button>
-                <el-button type="danger" size="small" :disabled="selectedSys.length===0" @click="handleSysCancel">申请注销</el-button>
-                <el-button size="small" :disabled="selectedSys.length===0" @click="handleSysUncancel">撤销注销</el-button>
+                <el-button v-if="authStore.can('info_systems','edit')" type="success" size="small" :disabled="selectedSys.length===0" @click="handleSysClaim">认领</el-button>
+                <el-button v-if="authStore.can('info_systems','edit')" type="warning" size="small" :disabled="selectedSys.length===0" @click="handleSysRevoke">撤销认领</el-button>
+                <el-button v-if="authStore.can('info_systems','edit')" type="danger" size="small" :disabled="selectedSys.length===0" @click="handleSysCancel">申请注销</el-button>
+                <el-button v-if="authStore.can('info_systems','edit')" size="small" :disabled="selectedSys.length===0" @click="handleSysUncancel">撤销注销</el-button>
                 <el-button v-if="authStore.isDeptAdmin" type="primary" size="small" :disabled="selectedSys.length===0" @click="handleSysAssign">指派选中</el-button>
               </div>
               <div class="total-info">共 {{ sysTotal }} 条</div>
@@ -960,6 +960,18 @@ async function loadTree() {
   } catch { /* 静默 */ }
 }
 
+function findTreePath(nodes, deptId, trail = []) {
+  for (const n of (nodes || [])) {
+    const p = [...trail, n]
+    if (n.id === deptId) return p
+    if (n.children?.length) {
+      const r = findTreePath(n.children, deptId, p)
+      if (r) return r
+    }
+  }
+  return null
+}
+
 function findTreeNode(nodes, deptId) {
   if (!nodes) return null
   for (const n of nodes) {
@@ -1304,8 +1316,13 @@ onMounted(async () => {
   if (!selectedNode.value) {
     if (!authStore.isAdmin && authStore.user?.department_id) {
       const myDeptId = authStore.user.department_id
-      const node = findTreeNode(treeData.value, myDeptId)
-      selectedNode.value = node || { id: myDeptId, label: '本单位' }
+      // 三级部门用户进入时默认定位并选中其上级二级单位
+      const path = findTreePath(treeData.value, myDeptId)
+      let targetNode = null
+      if (path && path.length >= 3) targetNode = path[2]
+      else if (path && path.length >= 1) targetNode = path[path.length - 1]
+      if (!targetNode) targetNode = findTreeNode(treeData.value, myDeptId)
+      selectedNode.value = targetNode || { id: myDeptId, label: '本单位' }
     } else {
       selectedNode.value = { id: -2, label: '全部' }
     }

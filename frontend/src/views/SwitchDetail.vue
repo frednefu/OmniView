@@ -5,7 +5,7 @@
         <span v-if="sw">{{ sw.name }} ({{ sw.ip_address }})</span>
       </template>
       <template #extra>
-        <el-button v-if="authStore.isAdmin" type="primary" @click="handleScan" :loading="scanning">
+        <el-button v-if="authStore.can('switches','edit')" type="primary" @click="handleScan" :loading="scanning">
           <el-icon><Refresh /></el-icon>立即扫描
         </el-button>
       </template>

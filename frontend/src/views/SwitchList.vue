@@ -2,7 +2,7 @@
   <div class="switch-list">
     <div class="page-header">
       <h2>交换机管理</h2>
-      <div class="header-actions" v-if="authStore.isAdmin">
+      <div class="header-actions" v-if="authStore.can('switches','edit')">
         <el-button @click="downloadTemplate">
           <el-icon><Download /></el-icon>下载模板
         </el-button>
@@ -86,7 +86,7 @@
         <el-table-column label="操作" width="180" fixed="right">
           <template #default="{ row }">
             <el-button size="small" @click="$router.push(`/switches/${row.id}`)">详情</el-button>
-            <el-dropdown v-if="authStore.isAdmin" trigger="click" @command="(cmd) => handleCommand(cmd, row)">
+            <el-dropdown v-if="authStore.can('switches','edit')" trigger="click" @command="(cmd) => handleCommand(cmd, row)">
               <el-button size="small">
                 更多<el-icon class="el-icon--right"><ArrowDown /></el-icon>
               </el-button>

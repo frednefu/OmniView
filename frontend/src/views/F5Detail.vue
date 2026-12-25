@@ -7,7 +7,7 @@
         </el-button>
         <h2>{{ device?.name || 'F5 详情' }}</h2>
       </div>
-      <el-button v-if="authStore.isAdmin" type="primary" @click="handleScan" :loading="scanning">
+      <el-button v-if="authStore.can('f5','edit')" type="primary" @click="handleScan" :loading="scanning">
         <el-icon><Refresh /></el-icon>立即扫描
       </el-button>
     </div>

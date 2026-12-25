@@ -8,6 +8,7 @@ from app.schemas.user import UserLogin, PasswordChange, ProfileUpdate, TokenOut,
 from app.utils.security import hash_password, verify_password, create_access_token
 from app.api.deps import get_current_user
 from app.utils.upload_safety import MAX_IMAGE_BYTES, read_upload_limited, validate_image_upload
+from app.api.users import _user_out
 
 router = APIRouter(prefix="/auth", tags=["认证"])
 UPLOAD_DIR = "uploads/avatars"
@@ -23,12 +24,12 @@ def login(body: UserLogin, db: Session = Depends(get_db)):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="账号已被禁用")
 
     token = create_access_token(data={"sub": str(user.id)})
-    return TokenOut(access_token=token, user=UserOut.model_validate(user))
+    return TokenOut(access_token=token, user=_user_out(user, db))
 
 
 @router.get("/me", response_model=UserOut)
-def get_me(current_user: User = Depends(get_current_user)):
-    return UserOut.model_validate(current_user)
+def get_me(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return _user_out(current_user, db)
 
 
 @router.put("/profile", response_model=UserOut)
@@ -46,7 +47,7 @@ def update_profile(body: ProfileUpdate, current_user: User = Depends(get_current
             setattr(current_user, field, val if val != "" else None)
     db.commit()
     db.refresh(current_user)
-    return UserOut.model_validate(current_user)
+    return _user_out(current_user, db)
 
 
 @router.post("/avatar")

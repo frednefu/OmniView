@@ -24,8 +24,8 @@ from app.utils.export import export_to_excel
 router = APIRouter(prefix="/vcenters", tags=["vCenter"])
 
 def _is_admin_user(user) -> bool:
-    role = getattr(user, "role", "")
-    return (role.value if hasattr(role, "value") else role) == "admin"
+    from app.services.rbac_service import is_active_admin
+    return is_active_admin(user)
 
 
 

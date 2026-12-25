@@ -18,8 +18,8 @@ from app.services.scheduler_service import refresh_qax_job
 router = APIRouter(prefix="/qax", tags=["QAX"])
 
 def _is_admin_user(user) -> bool:
-    role = getattr(user, "role", "")
-    return (role.value if hasattr(role, "value") else role) == "admin"
+    from app.services.rbac_service import is_active_admin
+    return is_active_admin(user)
 
 
 

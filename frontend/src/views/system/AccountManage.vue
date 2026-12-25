@@ -1,7 +1,11 @@
 ﻿<template>
   <div class="account-page">
     <div class="page-header">
-      <h2>账号管理</h2>
+      <div class="title-wrap">
+        <h2>账号管理</h2>
+        <el-tag v-if="accountScopeLoaded" size="small" effect="plain" type="info">数据范围：{{ accountScopeLabel }}</el-tag>
+        <span v-if="accountScopeLoaded" class="scope-tip">{{ scopeHint }}</span>
+      </div>
       <div class="header-right">
         <el-select
           v-model="deptFilter"
@@ -18,7 +22,7 @@
             :value="d.id"
           />
         </el-select>
-        <el-button type="primary" @click="openCreate">新建用户</el-button>
+        <el-button v-if="authStore.can('accounts','edit') && canCreateAccount" type="primary" @click="openCreate">新建用户</el-button>
       </div>
     </div>
 
@@ -40,9 +44,9 @@
 
     <!-- 用户列表 -->
     <div style="margin-bottom:10px" v-if="selectedIds.length > 0">
-      <el-button type="danger" @click="handleBatchDelete">批量删除 ({{ selectedIds.length }})</el-button>
-      <el-button type="warning" @click="handleBatchDisable">批量禁用 ({{ selectedIds.length }})</el-button>
-      <el-button type="success" @click="handleBatchEnable">批量启用 ({{ selectedIds.length }})</el-button>
+      <el-button v-if="authStore.can('accounts','delete')" type="danger" @click="handleBatchDelete">批量删除 ({{ selectedIds.length }})</el-button>
+      <el-button v-if="authStore.can('accounts','edit')" type="warning" @click="handleBatchDisable">批量禁用 ({{ selectedIds.length }})</el-button>
+      <el-button v-if="authStore.can('accounts','edit')" type="success" @click="handleBatchEnable">批量启用 ({{ selectedIds.length }})</el-button>
     </div>
     <el-table ref="tableRef" :data="users" v-loading="loading" stripe @selection-change="onSelect" @row-click="onRowClick">
       <el-table-column type="selection" width="45" fixed />
@@ -55,11 +59,14 @@
       <el-table-column prop="email" label="邮箱" width="180" show-overflow-tooltip />
       <el-table-column prop="phone" label="办公电话" width="130" />
       <el-table-column prop="mobile" label="移动电话" width="130" />
-      <el-table-column prop="role" label="角色" width="80">
+      <el-table-column label="角色设置" min-width="180">
         <template #default="{ row }">
-          <el-tag :type="row.role === 'admin' ? 'danger' : row.role === 'dept_admin' ? 'warning' : 'primary'" size="small">
-            {{ row.role === 'admin' ? '管理员' : row.role === 'dept_admin' ? '部门管理员' : '用户' }}
-          </el-tag>
+          <template v-if="row.roles && row.roles.length">
+            <el-tag v-for="r in row.roles" :key="r.id" :type="r.code === 'admin' ? 'danger' : r.code === 'dept_admin' ? 'warning' : 'primary'" size="small" style="margin:1px 3px 1px 0">
+              {{ r.name }}
+            </el-tag>
+          </template>
+          <el-tag v-else size="small">{{ row.role === 'admin' ? '系统管理员' : row.role === 'dept_admin' ? '部门管理员' : '普通用户' }}</el-tag>
         </template>
       </el-table-column>
       <el-table-column prop="is_active" label="状态" width="70">
@@ -74,12 +81,15 @@
       </el-table-column>
       <el-table-column label="操作" width="320" fixed="right">
         <template #default="{ row }">
-          <el-button link type="primary" size="small" @click="openEdit(row)">编辑</el-button>
-          <el-button link type="warning" size="small" @click="openResetPassword(row)">重置密码</el-button>
-          <el-button link :type="row.is_active ? 'info' : 'success'" size="small" @click="handleToggleActive(row)">
-            {{ row.is_active ? '禁用' : '启用' }}
-          </el-button>
-          <el-button link type="danger" size="small" @click="handleDelete(row)">删除</el-button>
+          <template v-if="authStore.can('accounts','edit')">
+            <el-button link type="primary" size="small" @click="openEdit(row)">编辑</el-button>
+            <el-button link type="warning" size="small" @click="openResetPassword(row)">重置密码</el-button>
+            <el-button link :type="row.is_active ? 'info' : 'success'" size="small" @click="handleToggleActive(row)">
+              {{ row.is_active ? '禁用' : '启用' }}
+            </el-button>
+          </template>
+          <el-button v-if="authStore.can('accounts','delete')" link type="danger" size="small" @click="handleDelete(row)">删除</el-button>
+          <span v-if="!authStore.can('accounts','edit') && !authStore.can('accounts','delete')" style="color:#c0c4cc;font-size:12px">-</span>
         </template>
       </el-table-column>
     </el-table>
@@ -220,12 +230,14 @@
         <el-form-item label="移动电话">
           <el-input v-model="form.mobile" placeholder="选填" />
         </el-form-item>
-        <el-form-item label="角色" prop="role">
-          <el-select v-model="form.role" style="width: 160px">
-            <el-option label="普通用户" value="user" />
-            <el-option label="部门管理员" value="dept_admin" />
-            <el-option label="管理员" value="admin" />
+        <el-form-item label="角色设置" prop="role_ids">
+          <el-select v-model="form.role_ids" multiple collapse-tags collapse-tags-tooltip placeholder="请选择角色（可多选）" style="width: 100%">
+            <el-option v-for="r in roleOptions" :key="r.id" :label="r.name" :value="r.id">
+              <span>{{ r.name }}</span>
+              <span style="float:right;color:#909399;font-size:12px;margin-left:12px">{{ r.code }}</span>
+            </el-option>
           </el-select>
+          <div style="font-size:12px;color:#909399;margin-top:4px">一个用户可配置多个角色，权限为所选角色的权限并集。</div>
         </el-form-item>
       </el-form>
       <template #footer>
@@ -261,11 +273,14 @@
 import { ref, reactive, onMounted, computed } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Search } from '@element-plus/icons-vue'
-import { getUsers, createUser, updateUser, deleteUser, batchDeleteUsers, batchDisableUsers, resetUserPassword } from '@/api/users'
+import { getAccountScope, getUsers, createUser, updateUser, deleteUser, batchDeleteUsers, batchDisableUsers, resetUserPassword } from '@/api/users'
+import { getRoles } from '@/api/rbac'
+import { useAuthStore } from '@/store/auth'
 import { lookupStaff } from '@/api/staff'
 import { getDepartmentTree } from '@/api/departments'
 import { formatTime } from '@/utils/format'
 
+const authStore = useAuthStore()
 const loading = ref(false)
 const users = ref([])
 const page = ref(1)
@@ -275,6 +290,21 @@ const search = ref('')
 const deptFilter = ref(null)
 const deptOptions = ref([])
 const deptTreeData = ref([])
+const roleOptions = ref([])
+// 账号管理数据范围（按当前角色 accounts 权限的 data_scope 限制）
+const accountScope = ref('all')
+const accountScopeLabel = ref('全校')
+const accountScopeLoaded = ref(false)
+const allowedDeptIds = ref(null)          // null 表示全校不限
+const assignableRoleIds = ref(null)       // null 表示可分配全部角色
+const canCreateAccount = ref(false)
+const defaultDeptId = ref(null)
+const scopeHint = computed(() => ({
+  self: '仅可查看本人账号，不能新增或管理其他账号',
+  dept: '仅显示本部门及下级部门账号，只能新增本部门范围内的账号',
+  unit: '仅显示本单位账号，只能新增本单位账号',
+  all: '显示全校所有账号',
+}[accountScope.value] || ''))
 
 const dialogVisible = ref(false)
 const isEdit = ref(false)
@@ -290,7 +320,7 @@ const emptyForm = () => ({
   username: '',
   password: '',
   email: '',
-  role: 'user',
+  role_ids: [],
   gh: '',
   name: '',
   gender: '',
@@ -328,17 +358,43 @@ function onUserTypeChange() {
 
 const rules = {
   username: [{ required: true, message: '请输入用户名', trigger: 'blur' }],
-  role: [{ required: true, message: '请选择角色', trigger: 'change' }],
+  role_ids: [{ type: 'array', required: true, message: '请至少选择一个角色', trigger: 'change' }],
 }
 
 const passwordDialogVisible = ref(false)
 const passwordTarget = ref(null)
 const resetting = ref(false)
 const passwordForm = reactive({ new_password: '' })
+async function loadAccountScope() {
+  try {
+    const data = await getAccountScope()
+    accountScope.value = data.scope || 'all'
+    accountScopeLabel.value = data.scope_label || accountScope.value
+    allowedDeptIds.value = data.dept_ids === null || data.dept_ids === undefined ? null : data.dept_ids
+    assignableRoleIds.value = data.assignable_role_ids === null || data.assignable_role_ids === undefined ? null : data.assignable_role_ids
+    canCreateAccount.value = !!data.can_create
+    defaultDeptId.value = data.user_department_id || null
+    accountScopeLoaded.value = true
+  } catch { /* 静默失败，按默认全校展示 */ }
+}
+
 async function loadDeptOptions() {
   try {
     const tree = await getDepartmentTree(true)
-    deptTreeData.value = tree
+    const allowed = allowedDeptIds.value
+    function filterTree(nodes) {
+      if (allowed === null) return nodes
+      const allowedSet = new Set(allowed.map(Number))
+      const out = []
+      for (const n of nodes || []) {
+        const kids = filterTree(n.children || [])
+        if (allowedSet.has(Number(n.id))) out.push({ ...n, children: kids })
+        else out.push(...kids)
+      }
+      return out
+    }
+    const filteredTree = filterTree(tree || [])
+    deptTreeData.value = filteredTree
     function flatten(nodes, result = []) {
       for (const n of nodes) {
         result.push({ id: n.id, dwmc: n.dwmc })
@@ -346,7 +402,7 @@ async function loadDeptOptions() {
       }
       return result
     }
-    deptOptions.value = flatten(tree)
+    deptOptions.value = flatten(filteredTree)
   } catch { /* 静默失败 */ }
 }
 
@@ -375,6 +431,11 @@ function resetForm() {
 function openCreate() {
   resetForm()
   isEdit.value = false
+  // 非全校范围默认归属到本人所在部门（可在本范围组织树内调整）
+  if (accountScope.value !== 'all' && defaultDeptId.value &&
+      (allowedDeptIds.value === null || allowedDeptIds.value.includes(defaultDeptId.value))) {
+    form.department_id = defaultDeptId.value
+  }
   dialogVisible.value = true
 }
 
@@ -384,7 +445,12 @@ function openEdit(row) {
   editId.value = row.id
   form.username = row.username
   form.email = row.email || ''
-  form.role = row.role
+  form.role_ids = (row.roles || []).map(r => r.id)
+  if (!form.role_ids.length && row.role) {
+    const legacyMap = { admin: 'admin', dept_admin: 'dept_admin', user: 'user' }
+    const found = roleOptions.value.find(r => r.code === (legacyMap[row.role] || 'user'))
+    if (found) form.role_ids = [found.id]
+  }
   form.gh = row.gh || ''
   form.name = row.name || ''
   form.gender = row.gender || ''
@@ -456,7 +522,7 @@ async function handleSubmit() {
   try {
     const payload = {
       email: form.email || null,
-      role: form.role,
+      role_ids: form.role_ids,
       gh: form.gh || null,
       name: form.name || null,
       department_id: form.department_id || null,
@@ -624,9 +690,17 @@ async function handleResetPassword() {
   }
 }
 
-onMounted(() => {
-  fetchList()
-  loadDeptOptions()
+async function loadRoles() {
+  try {
+    const all = await getRoles()
+    const allowed = assignableRoleIds.value
+    roleOptions.value = allowed === null ? all : all.filter(r => allowed.includes(r.id))
+  } catch { roleOptions.value = [] }
+}
+
+onMounted(async () => {
+  await loadAccountScope()
+  await Promise.all([fetchList(), loadRoles(), loadDeptOptions()])
 })
 </script>
 
@@ -643,6 +717,16 @@ onMounted(() => {
 .page-header h2 {
   margin: 0;
   font-size: 20px;
+}
+.title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.scope-tip {
+  font-size: 12px;
+  color: #909399;
 }
 .header-right {
   display: flex;

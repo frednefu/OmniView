@@ -17,8 +17,10 @@ from app.models.zdns import ZDNSDevice, ZDNSRecord, ZDNSDomainMap
 from app.models.qax import QianXinDevice, QianXinServer
 from app.models.scan_log import ScanLog, ScanStatus
 from app.models.history import History
-from app.models.info_system import InfoSystem
-from sqlalchemy import text
+from app.models.info_system import InfoSystem, DjDjRecord, SupplyChain
+from app.models.system_asset_link import SystemAssetLink
+from app.models.dingjia import DingJiaBackupRecord
+from sqlalchemy import text, bindparam
 from app.schemas.subnet import (
     DashboardStats, AssetDashboardStats, VCenterStats, VCenterResourceStat,
     F5Stats, ZDNSStats, ZDNSRecordTypeStat, QAXStats,
@@ -31,6 +33,7 @@ from app.api.deps import get_current_user
 from app.services.subnet_service import get_subnet_utilization, get_available_ips, get_occupied_ips
 from app.services.cache_service import get_json, set_json
 from app.services.vm_os import load_qax_os_map, resolve_vm_os, qax_ips_matching_os
+from app.services.rbac_service import resolve_requested_scope, get_scope_options, get_scope_visible_dept_ids
 
 _IP_RE = re.compile(r"^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$")
 
@@ -209,10 +212,8 @@ router = APIRouter(prefix="/dashboard", tags=["仪表盘"])
 
 
 def _is_admin_user(u):
-    if hasattr(u, "role"):
-        r = u.role
-        return (r.value if hasattr(r, "value") else r) == "admin"
-    return False
+    from app.services.rbac_service import is_active_admin
+    return is_active_admin(u)
 
 
 DASHBOARD_STATS_TTL = 30  # 仪表盘统计缓存 30 秒
@@ -501,97 +502,148 @@ def dashboard_stats(db: Session = Depends(get_db), current_user=Depends(get_curr
 
 
 @router.get("/personal")
-def personal_dashboard(db: Session = Depends(get_db), current_user=Depends(get_current_user)):
-    """普通用户仪表盘：个人资产统计 + 饼图分解 + 子网利用率。"""
+def personal_dashboard(
+    scope: str = Query("", max_length=16),
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    """仪表盘统计（按所选数据范围：本人/本部门/本单位/全校）。"""
+    eff_scope = resolve_requested_scope(db, current_user, "dashboard", scope or None)
     uid = current_user.id
     user_gh = str(current_user.gh or uid)
+    from app.models.user import User as _U
+    from app.models.asset_inventory import AssetInventory as _AI
+    from app.models.domain_inventory import DomainInventory as _DI
+    from app.models.info_system import InfoSystem as _IS
 
-    # ── 我的虚拟机 ──
-    my_vms = db.execute(text(
-        "SELECT COUNT(*) FROM asset_inventory WHERE owner_user_id=:u AND claim_status != 'unlinked'"
-    ), {"u": uid}).scalar() or 0
-    # VM 开关机分解
-    vm_power = db.execute(text(
-        "SELECT v.power_state, COUNT(*) as cnt FROM vm_inventory v "
-        "JOIN asset_inventory a ON v.vm_name=a.vm_name "
-        "WHERE a.owner_user_id=:u AND a.claim_status != 'unlinked' "
-        "GROUP BY v.power_state"
-    ), {"u": uid}).fetchall()
+    depts = None if eff_scope == "all" else (get_scope_visible_dept_ids(db, current_user, eff_scope) or set())
+    u_dept = {r[0]: r[1] for r in db.query(_U.id, _U.department_id).all()}
+    gh_dept = {r[1]: r[2] for r in db.query(_U.id, _U.gh, _U.department_id).all() if r[1]}
+    dept_uids = {u for u, d in u_dept.items() if depts and d in depts}
+    dept_ghs = {g for g, d in gh_dept.items() if depts and d in depts}
+
+    # ── 虚拟机（按数据范围）──
+    vm_rows = db.query(
+        VMInventory.vm_name, VMInventory.power_state, VMInventory.network_name, VMInventory.ip_address,
+        _AI.owner_user_id, _AI.department_id, _AI.claim_status,
+    ).join(_AI, _AI.vm_name == VMInventory.vm_name).all()
+    dj_vms = {r[0] for r in db.query(DingJiaBackupRecord.vm_name).filter(DingJiaBackupRecord.vm_name != "").all()}
+    qax_ips = set()
+    for (ipv4, intra) in db.query(QianXinServer.ipv4, QianXinServer.intranet_ip).all():
+        for field in (ipv4, intra):
+            for ip in (field or "").split(","):
+                if ip.strip():
+                    qax_ips.add(ip.strip())
+    vm_filtered = []
+    for r in vm_rows:
+        claimed = (r.claim_status or "") != "unlinked"
+        if eff_scope == "self":
+            ok = (r.owner_user_id == uid)
+        elif eff_scope == "all":
+            ok = claimed
+        else:
+            ok = claimed and ((r.department_id in depts) or (u_dept.get(r.owner_user_id) in depts))
+        if ok:
+            vm_filtered.append(r)
+    my_vms = len(vm_filtered)
     _POWER_MAP = {"poweredOn": "开机", "poweredOff": "关机", "suspended": "挂起"}
-    vm_power_data = [{"name": _POWER_MAP.get(r.power_state, r.power_state or "未知"), "value": r.cnt} for r in vm_power]
-    # VM 网络分解
-    vm_net = db.execute(text(
-        "SELECT v.network_name, COUNT(*) as cnt FROM vm_inventory v "
-        "JOIN asset_inventory a ON v.vm_name=a.vm_name "
-        "WHERE a.owner_user_id=:u AND a.claim_status != 'unlinked' AND v.network_name IS NOT NULL AND v.network_name != '' "
-        "GROUP BY v.network_name"
-    ), {"u": uid}).fetchall()
-    vm_net_data = [{"name": r.network_name, "value": r.cnt} for r in vm_net]
-    # VM 备份分解
-    vm_backup = db.execute(text(
-        "SELECT CASE WHEN d.id IS NOT NULL THEN '已备份' ELSE '未备份' END as status, COUNT(DISTINCT v.id) as cnt "
-        "FROM vm_inventory v JOIN asset_inventory a ON v.vm_name=a.vm_name "
-        "LEFT JOIN dingjia_backup_records d ON v.vm_name=d.vm_name "
-        "WHERE a.owner_user_id=:u AND a.claim_status != 'unlinked' GROUP BY status"
-    ), {"u": uid}).fetchall()
-    vm_backup_data = [{"name": r.status, "value": r.cnt} for r in vm_backup]
-    # VM 椒图分解
-    vm_qax = db.execute(text(
-        "SELECT CASE WHEN q.id IS NOT NULL THEN '已安装' ELSE '未安装' END as status, COUNT(DISTINCT v.id) as cnt "
-        "FROM vm_inventory v JOIN asset_inventory a ON v.vm_name=a.vm_name "
-        "LEFT JOIN qax_servers q ON v.ip_address LIKE CONCAT('%',q.ipv4,'%') OR v.ip_address=q.ipv4 "
-        "OR v.ip_address LIKE CONCAT('%',q.intranet_ip,'%') OR v.ip_address=q.intranet_ip "
-        "WHERE a.owner_user_id=:u AND a.claim_status != 'unlinked' GROUP BY status"
-    ), {"u": uid}).fetchall()
-    vm_qax_data = [{"name": r.status, "value": r.cnt} for r in vm_qax]
+    power_cnt, net_cnt = {}, {}
+    for r in vm_filtered:
+        pl = _POWER_MAP.get(r.power_state, r.power_state or "未知")
+        power_cnt[pl] = power_cnt.get(pl, 0) + 1
+        if r.network_name:
+            net_cnt[r.network_name] = net_cnt.get(r.network_name, 0) + 1
+    vm_power_data = [{"name": k, "value": v} for k, v in power_cnt.items()]
+    vm_net_data = [{"name": k, "value": v} for k, v in net_cnt.items()]
+    bk_cnt = {"已备份": 0, "未备份": 0}
+    qax_cnt = {"已安装": 0, "未安装": 0}
+    for r in vm_filtered:
+        bk_cnt["已备份" if r.vm_name in dj_vms else "未备份"] += 1
+        ips = [x.strip() for x in (r.ip_address or "").split(",") if x.strip()]
+        qax_cnt["已安装" if any(ip in qax_ips for ip in ips) else "未安装"] += 1
+    vm_backup_data = [{"name": k, "value": v} for k, v in bk_cnt.items()]
+    vm_qax_data = [{"name": k, "value": v} for k, v in qax_cnt.items()]
 
-    # ── 我的域名 ──
-    from app.models.domain_inventory import DomainInventory
-    my_domains = db.query(DomainInventory).filter(
-        DomainInventory.owner_user_id == uid,
-        DomainInventory.claim_status != 'unlinked'
-    ).count()
-    # 域名记录类型分解
-    domain_rtype = db.execute(text(
-        "SELECT record_type, COUNT(*) as cnt FROM domain_inventory "
-        "WHERE owner_user_id=:u AND (claim_status IS NULL OR claim_status != 'unlinked') "
-        "AND record_type IS NOT NULL AND record_type != '' GROUP BY record_type"
-    ), {"u": uid}).fetchall()
-    domain_rtype_data = [{"name": r.record_type, "value": r.cnt} for r in domain_rtype]
-    # 域名注销状态分解
-    domain_status = db.execute(text(
-        "SELECT COALESCE(NULLIF(claim_status,''),'manual') as status, COUNT(*) as cnt "
-        "FROM domain_inventory WHERE owner_user_id=:u "
-        "AND (claim_status IS NULL OR claim_status != 'unlinked') GROUP BY status"
-    ), {"u": uid}).fetchall()
+    # ── 域名（按数据范围）──
+    dom_rows = db.query(_DI.domain_name, _DI.record_type, _DI.claim_status, _DI.owner_user_id, _DI.department_id).all()
+    dom_filtered = []
+    for r in dom_rows:
+        claimed = (r.claim_status or "") != "unlinked"
+        if eff_scope == "self":
+            ok = claimed and (r.owner_user_id == uid)
+        elif eff_scope == "all":
+            ok = claimed
+        else:
+            ok = claimed and ((r.department_id in depts) or (u_dept.get(r.owner_user_id) in depts))
+        if ok:
+            dom_filtered.append(r)
+    my_domains = len(dom_filtered)
+    rt_cnt, st_cnt = {}, {}
     _STATUS_MAP = {"manual": "手动", "auto": "自动", "unlinked": "未分组", "申请注销": "申请注销"}
-    domain_status_data = [{"name": _STATUS_MAP.get(r.status, r.status), "value": r.cnt} for r in domain_status]
+    for r in dom_filtered:
+        rt = r.record_type or "未知"
+        rt_cnt[rt] = rt_cnt.get(rt, 0) + 1
+        st = _STATUS_MAP.get(r.claim_status or "manual", r.claim_status or "手动")
+        st_cnt[st] = st_cnt.get(st, 0) + 1
+    domain_rtype_data = [{"name": k, "value": v} for k, v in rt_cnt.items()]
+    domain_status_data = [{"name": k, "value": v} for k, v in st_cnt.items()]
 
-    # ── 我的信息系统 ──
-    from app.models.info_system import InfoSystem
-    my_systems = db.query(InfoSystem).filter(InfoSystem.manager_gh == user_gh).count()
-    # 信息系统填报状态分解
-    sys_fill = db.execute(text(
-        "SELECT COALESCE(NULLIF(fill_type,''),'手动') as status, COUNT(*) as cnt FROM info_systems "
-        "WHERE manager_gh=:gh GROUP BY status"
-    ), {"gh": user_gh}).fetchall()
-    sys_fill_data = [{"name": r.status, "value": r.cnt} for r in sys_fill]
+    # ── 信息系统（按数据范围）──
+    sys_all = db.query(_IS).filter(_IS.system_name.isnot(None), _IS.system_name != "").all()
+    sys_filtered = []
+    for sr in sys_all:
+        if eff_scope == "self":
+            mgr = str(sr.manager_gh or "").strip()
+            ok = (mgr == user_gh) or (
+                not mgr and (sr.created_by == uid or sr.claimed_by == uid)
+            )
+        elif eff_scope == "all":
+            ok = True
+        else:
+            ok = (
+                sr.dept_id in depts
+                or gh_dept.get(str(sr.manager_gh or "")) in depts
+                or u_dept.get(sr.created_by) in depts
+                or u_dept.get(sr.claimed_by) in depts
+            )
+        if ok:
+            sys_filtered.append(sr)
+    my_systems = len(sys_filtered)
+    fill_cnt = {}
+    for sr in sys_filtered:
+        st = sr.fill_type or "手动"
+        fill_cnt[st] = fill_cnt.get(st, 0) + 1
+    sys_fill_data = [{"name": k, "value": v} for k, v in fill_cnt.items()]
 
-    # ── 等保 / 供应链 ──
-    my_djdj = db.execute(text(
-        "SELECT COUNT(DISTINCT d.id) FROM djdj_records d "
-        "JOIN info_systems s ON d.system_name=s.djdj_sys_name WHERE s.manager_gh=:gh"
-    ), {"gh": user_gh}).scalar() or 0
-    my_supply_chain = db.execute(text(
-        "SELECT COUNT(DISTINCT sc.id) FROM supply_chains sc "
-        "JOIN info_systems s ON sc.company_name=s.vendor_name "
-        "WHERE s.manager_gh=:gh AND s.vendor_name IS NOT NULL AND s.vendor_name != ''"
-    ), {"gh": user_gh}).scalar() or 0
+    # ── 等保 / 供应链（关联到范围内信息系统）──
+    djdj_names = {sr.djdj_sys_name for sr in sys_filtered if sr.djdj_sys_name}
+    vendor_names = {sr.vendor_name for sr in sys_filtered if sr.vendor_name}
+    my_djdj = 0
+    if djdj_names:
+        my_djdj = db.execute(text(
+            "SELECT COUNT(DISTINCT id) FROM djdj_records WHERE system_name IN :names"
+        ).bindparams(bindparam("names", expanding=True)), {"names": list(djdj_names)}).scalar() or 0
+    my_supply_chain = 0
+    if vendor_names:
+        my_supply_chain = db.execute(text(
+            "SELECT COUNT(DISTINCT id) FROM supply_chains WHERE company_name IN :names"
+        ).bindparams(bindparam("names", expanding=True)), {"names": list(vendor_names)}).scalar() or 0
 
-    # ── 个人子网 ──
-    my_subnets = db.query(Subnet).filter(Subnet.created_by == uid).count()
+    # ── 地址段（按数据范围：本人/本部门/本单位/全校全部成员的地址段）──
+    if eff_scope == "self":
+        my_subnets = db.query(Subnet).filter(Subnet.created_by == uid).count()
+        subnet_util = get_subnet_utilization(db, uid, False)
+    elif eff_scope == "all":
+        my_subnets = db.query(Subnet).count()
+        subnet_util = get_subnet_utilization(db, uid, True)
+    else:
+        # 本部门/本单位：范围内全部成员创建的地址段（排除当前用户手动隐藏的）
+        my_subnets = db.query(Subnet).filter(Subnet.created_by.in_(list(dept_uids) or [-1])).count()
+        subnet_util = get_subnet_utilization(db, creator_ids=dept_uids, hidden_user_id=uid)
 
     return {
+        "data_scope": eff_scope,
+        "scope_options": get_scope_options(db, current_user, "dashboard"),
         "my_vms": my_vms, "my_domains": my_domains, "my_systems": my_systems,
         "my_djdj": my_djdj, "my_supply_chain": my_supply_chain,
         "my_subnets": my_subnets,
@@ -599,7 +651,7 @@ def personal_dashboard(db: Session = Depends(get_db), current_user=Depends(get_c
         "vm_backup": vm_backup_data, "vm_qax": vm_qax_data,
         "domain_rtype": domain_rtype_data, "domain_status": domain_status_data,
         "sys_fill": sys_fill_data,
-        "subnet_utilization": [SubnetUtilization(**item) for item in get_subnet_utilization(db, uid, False)]
+        "subnet_utilization": [SubnetUtilization(**item) for item in subnet_util],
     }
 
 

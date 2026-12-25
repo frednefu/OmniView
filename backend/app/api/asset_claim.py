@@ -18,7 +18,8 @@ def claim_assets(
     current_user: User = Depends(get_current_user),
 ):
     """认领资产到本部门。非管理员只能认领无主或自己已认领的资产。"""
-    is_admin = current_user.role.value == "admin" if hasattr(current_user.role, "value") else current_user.role == "admin"
+    from app.services.rbac_service import is_active_admin
+    is_admin = is_active_admin(current_user)
     dept_id = body.department_id if is_admin and body.department_id else current_user.department_id
     if not dept_id:
         raise HTTPException(status_code=400, detail="您没有所属部门")
@@ -92,7 +93,8 @@ def revoke_assets(
     if not body.vm_ids:
         raise HTTPException(status_code=400, detail="请选择资产")
 
-    is_admin = current_user.role.value == "admin" if hasattr(current_user.role, "value") else current_user.role == "admin"
+    from app.services.rbac_service import is_active_admin
+    is_admin = is_active_admin(current_user)
     revoked = 0
     skipped = 0
     for vid in body.vm_ids:

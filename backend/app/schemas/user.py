@@ -1,5 +1,5 @@
 from pydantic import BaseModel, EmailStr, Field
-from typing import Optional
+from typing import Optional, List, Any
 from datetime import datetime
 
 
@@ -13,6 +13,7 @@ class UserCreate(BaseModel):
     password: Optional[str] = Field(None, min_length=8, max_length=128)
     email: Optional[str] = None
     role: str = "user"
+    role_ids: Optional[List[int]] = None
     gh: Optional[str] = None
     name: Optional[str] = None
     department_id: Optional[int] = None
@@ -30,6 +31,7 @@ class UserUpdate(BaseModel):
 
     email: Optional[str] = None
     role: Optional[str] = None
+    role_ids: Optional[List[int]] = None
     is_active: Optional[bool] = None
     gh: Optional[str] = None
     name: Optional[str] = None
@@ -78,6 +80,14 @@ class UserOut(BaseModel):
     company: Optional[str] = None
     contact_person: Optional[str] = None
     notes: Optional[str] = None
+    roles: List[Any] = []
+    permissions: dict = {}
+    scope_options: List[str] = []
+    default_scope: str = "self"
+    active_role_id: Optional[int] = None
+    active_role_code: Optional[str] = None
+    active_role_name: Optional[str] = None
+    default_role_id: Optional[int] = None
     created_at: datetime
     updated_at: datetime
 

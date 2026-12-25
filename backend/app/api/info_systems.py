@@ -14,6 +14,7 @@ from app.models.info_system import InfoSystem, DjDjRecord, IcpRecord, SupplyChai
 from app.models.user import User
 from app.models.department import Department
 from app.models.zdns import ZDNSDomainMap
+from app.services.rbac_service import get_data_scope, get_scope_visible_dept_ids
 from app.utils.security import hash_password, generate_random_password
 from app.api.deps import get_current_user, require_admin, require_admin_or_dept
 from app.utils.upload_safety import MAX_IMAGE_BYTES, MAX_IMPORT_BYTES, read_upload_limited, validate_image_upload
@@ -22,23 +23,15 @@ router = APIRouter(prefix="/info-systems", tags=["信息系统"])
 
 
 def _is_admin(user) -> bool:
-    """判断当前用户是否为管理员。"""
-    if hasattr(user, "role"):
-        role = user.role
-        if hasattr(role, "value"):
-            role = role.value
-        return role == "admin"
-    return False
+    """判断当前生效角色是否为管理员。"""
+    from app.services.rbac_service import is_active_admin
+    return is_active_admin(user)
 
 
 def _is_dept_admin_or_admin(user) -> bool:
-    """管理员或部门管理员。"""
-    if hasattr(user, "role"):
-        role = user.role
-        if hasattr(role, "value"):
-            role = role.value
-        return role in ("admin", "dept_admin")
-    return False
+    """当前生效角色为管理员或部门级管理员。"""
+    from app.services.rbac_service import is_active_admin_or_dept
+    return is_active_admin_or_dept(user)
 
 
 def _check_owner(db, model, rec_id: int, user, admin_only=True):
@@ -382,10 +375,17 @@ def get_system_by_id(
     rec = db.query(InfoSystem).filter(InfoSystem.id == sys_id).first()
     if not rec:
         raise HTTPException(404, "信息系统不存在")
-    if not _is_admin(user):
-        gh = str(user.gh or user.id)
-        if rec.created_by != user.id and str(rec.manager_gh or "") != gh:
-            raise HTTPException(403, "无权访问该信息系统")
+    scope = get_data_scope(db, user, "info_systems") or "self"
+    if scope != "all":
+        if scope == "self":
+            gh = str(user.gh or user.id)
+            if (rec.created_by != user.id and rec.claimed_by != user.id
+                    and str(rec.manager_gh or "") != gh):
+                raise HTTPException(403, "无权访问该信息系统")
+        else:
+            allowed = get_scope_visible_dept_ids(db, user, scope) or set()
+            if rec.dept_id not in allowed:
+                raise HTTPException(403, "无权访问该信息系统")
     dept = db.query(Department).get(rec.dept_id) if rec.dept_id else None
     data = {c.name: getattr(rec, c.name) for c in rec.__table__.columns}
     data["belong_dept_name"] = dept.dwmc if dept else ""
@@ -401,14 +401,27 @@ def list_systems(page: int = Query(1, ge=1), size: int = Query(20, ge=1, le=100)
                  sort_field: str = Query(""), sort_order: str = Query("desc"),
                  db: Session = Depends(get_db), user=Depends(get_current_user)):
     q = db.query(InfoSystem)
-    # 非管理员：本单位 + (自己是管理员 或 未分配管理员)
-    if not _is_admin(user):
-        dept_id = getattr(user, 'department_id', None)
-        if dept_id:
-            q = q.filter((InfoSystem.dept_id == dept_id) | (InfoSystem.dept_id == None))
-        if not _is_dept_admin_or_admin(user):
+    # 按 RBAC 数据权限（info_systems）过滤：本人 / 本部门 / 本单位 / 全校
+    scope = get_data_scope(db, user, "info_systems") or "self"
+    if scope != "all":
+        if scope == "dept":
+            if getattr(user, "department_id", None):
+                q = q.filter(InfoSystem.dept_id == user.department_id)
+            else:
+                q = q.filter(InfoSystem.id == -1)
+        else:
+            visible = get_scope_visible_dept_ids(db, user, scope)
+            q = q.filter(InfoSystem.dept_id.in_(list(visible or set()) or [-1]))
+        if scope == "self":
             uid = str(user.gh or user.id)
-            q = q.filter((InfoSystem.manager_gh == uid) | (InfoSystem.manager_gh == None) | (InfoSystem.manager_gh == ""))
+            from sqlalchemy import or_ as _or
+            q = q.filter(_or(
+                InfoSystem.manager_gh == uid,
+                InfoSystem.manager_gh == None,
+                InfoSystem.manager_gh == "",
+                InfoSystem.created_by == user.id,
+                InfoSystem.claimed_by == user.id,
+            ))
     if search:
         kw = f"%{search}%"
         q = q.filter(InfoSystem.system_name.like(kw) | InfoSystem.ip_address.like(kw) | InfoSystem.domain.like(kw) | InfoSystem.manager_name.like(kw) | InfoSystem.owner_name.like(kw))

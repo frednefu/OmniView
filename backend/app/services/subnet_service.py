@@ -29,13 +29,30 @@ def _used_ips_in_subnet(db: Session, net_int: int, broad_int: int) -> set:
     return used
 
 
-def get_subnet_utilization(db: Session, user_id: int = None, admin: bool = False) -> list[dict]:
-    """For each managed subnet, calculate total/used/free IPs."""
+def get_subnet_utilization(
+    db: Session, user_id: int = None, admin: bool = False,
+    creator_ids=None, hidden_user_id: int = None,
+) -> list[dict]:
+    """For each managed subnet, calculate total/used/free IPs.
+
+    支持三种筛选方式：
+    - creator_ids 指定：按给定的创建人集合统计（部门/单位数据范围：范围全部成员的地址段）；
+    - user_id 且非 admin：本人创建的 + 订阅用户创建的；
+    - admin 或未指定：全部地址段。
+    hidden_user_id 指定时排除该用户手动隐藏的地址段。
+    """
     from app.models.subnet import Subnet
 
     q = db.query(Subnet)
     hidden_subnet_ids = set()
-    if user_id and not admin:
+    hide_uid = hidden_user_id
+    if creator_ids is not None:
+        ids = list(creator_ids)
+        if ids:
+            q = q.filter(Subnet.created_by.in_(ids))
+        else:
+            q = q.filter(Subnet.id < 0)  # 空集合：不返回任何地址段
+    elif user_id and not admin:
         # 本人 + 订阅用户
         from app.models.subnet_subscription import SubnetSubscription
         visible_ids = {user_id}
@@ -44,10 +61,12 @@ def get_subnet_utilization(db: Session, user_id: int = None, admin: bool = False
         ).all()
         visible_ids.update(s.target_user_id for s in subs)
         q = q.filter(Subnet.created_by.in_(visible_ids))
+        hide_uid = hide_uid or user_id
+    if hide_uid:
         # 排除用户手动隐藏的地址段
         from app.models.subnet_hidden import SubnetHidden
         hidden_rows = db.query(SubnetHidden.subnet_id).filter(
-            SubnetHidden.user_id == user_id
+            SubnetHidden.user_id == hide_uid
         ).all()
         hidden_subnet_ids = {r[0] for r in hidden_rows}
     subnets = q.all()

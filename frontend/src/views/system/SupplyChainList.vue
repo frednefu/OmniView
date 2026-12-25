@@ -3,7 +3,7 @@
     <div class="page-header">
       <h2>供应链信息维护</h2>
       <div class="header-actions">
-        <template v-if="authStore.isAdmin">
+        <template v-if="authStore.can('supply_chain','edit')">
           <el-button @click="triggerImport">导入Excel</el-button>
           <input ref="fileInput" type="file" accept=".xlsx" style="display:none" @change="onFileChange" />
           <el-button type="primary" @click="handleExport">导出Excel</el-button>
@@ -18,7 +18,7 @@
       <span style="color:#909399;font-size:13px;line-height:32px">共 {{total}} 条</span>
       <el-button v-if="selectedIds.length>0" type="success" size="small" @click="handleBatchClaim">认领 ({{selectedIds.length}})</el-button>
       <el-button v-if="selectedIds.length>0" type="warning" size="small" @click="handleBatchRevoke">撤销认领 ({{selectedIds.length}})</el-button>
-      <el-button v-if="authStore.isAdmin && selectedIds.length>0" type="danger" @click="handleBatchDelete">批量删除 ({{selectedIds.length}})</el-button>
+      <el-button v-if="authStore.can('supply_chain','edit') && selectedIds.length>0" type="danger" @click="handleBatchDelete">批量删除 ({{selectedIds.length}})</el-button>
     </div>
     <el-table ref="tableRef" :data="items" v-loading="loading" stripe size="small" @selection-change="onSelect" @row-click="onRowClick" @sort-change="onSort" :default-sort="{prop:'id',order:'descending'}">
       <el-table-column type="selection" width="40" fixed />
@@ -46,7 +46,7 @@
       </el-table-column>
       <el-table-column label="操作" width="100" fixed="right">
         <template #default="{row}">
-          <template v-if="authStore.isAdmin || row.created_by === authStore.user?.id || row.claimed_by === authStore.user?.id">
+          <template v-if="authStore.can('supply_chain','edit') || row.created_by === authStore.user?.id || row.claimed_by === authStore.user?.id">
             <el-tooltip content="编辑"><el-button link type="primary" :icon="Edit" size="small" @click="openEdit(row)"/></el-tooltip>
             <el-tooltip content="删除"><el-button link type="danger" :icon="Delete" size="small" @click="handleDelete(row)"/></el-tooltip>
           </template>

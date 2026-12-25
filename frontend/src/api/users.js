@@ -1,5 +1,9 @@
 import api from './index'
 
+export function getAccountScope() {
+  return api.get('/users/account-scope').then((r) => r.data)
+}
+
 export function getUsers(params) {
   return api.get('/users', { params }).then((r) => r.data)
 }

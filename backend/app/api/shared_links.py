@@ -16,10 +16,8 @@ router = APIRouter(prefix="/shared-links", tags=["外链填报"])
 
 
 def _is_admin(u):
-    if hasattr(u, "role"):
-        r = u.role
-        return (r.value if hasattr(r, "value") else r) == "admin"
-    return False
+    from app.services.rbac_service import is_active_admin
+    return is_active_admin(u)
 
 TZ = timezone(timedelta(hours=8))
 

@@ -16,8 +16,14 @@ def get_task_overview(
     current_user: User = Depends(get_current_user),
 ):
     """获取待办任务概览数据（根据用户角色自动切换统计范围）。"""
-    is_admin = current_user.role == UserRole.admin
-    is_dept_admin = current_user.role == UserRole.dept_admin
+    from app.services.rbac_service import get_active_role_context_code, is_active_admin
+    _active_code = get_active_role_context_code()
+    if _active_code:
+        is_admin = _active_code == "admin"
+        is_dept_admin = _active_code in ("dept_admin", "unit_admin")
+    else:
+        is_admin = current_user.role == UserRole.admin
+        is_dept_admin = current_user.role == UserRole.dept_admin
     uid = current_user.id
     # 工号通过绑定参数传入，避免拼接 SQL 字符串
     gh = current_user.gh or ""

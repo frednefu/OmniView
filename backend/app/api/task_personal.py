@@ -23,6 +23,7 @@ from app.models.scan_result import ScanResult
 from app.models.dingjia import DingJiaBackupRecord
 from app.models.qax import QianXinServer, QianXinAlert, QianXinDevice, QianXinPort, QianXinProcess, QianXinSoftware
 from app.services.remark_crypto import encrypt_remark, decrypt_remark
+from app.services.rbac_service import get_scope_visible_dept_ids, get_dept_subtree_ids, get_unit_dept_ids, resolve_requested_scope, get_scope_options
 from app.services.remark_clean import dedup_local_remark
 
 router = APIRouter(prefix="/task-overview", tags=["待办任务-个人"])
@@ -36,12 +37,15 @@ LINK_KEYS = {
 # ═══════════════════════ 通用工具 ═══════════════════════
 
 def _is_admin(user) -> bool:
-    r = getattr(user, "role", "")
-    v = r.value if hasattr(r, "value") else r
-    return v == "admin"
+    from app.services.rbac_service import is_active_admin
+    return is_active_admin(user)
 
 
 def current_user_role(user) -> str:
+    from app.services.rbac_service import get_active_role_context_code
+    code = get_active_role_context_code()
+    if code:
+        return code
     r = getattr(user, "role", "")
     return r.value if hasattr(r, "value") else str(r)
 
@@ -485,10 +489,73 @@ def _get_vm_link_info(db: Session, vm_names) -> dict:
     }
 
 
-def _build_my_vms(db: Session, user: User, idx: _LinkIndex) -> list[dict]:
-    rows = db.query(AssetInventory, VMInventory).join(
-        VMInventory, VMInventory.vm_name == AssetInventory.vm_name,
-    ).filter(AssetInventory.owner_user_id == user.id).all()
+def _fmt_contact(name, gh) -> str:
+    name = (name or "").strip()
+    gh = (gh or "").strip()
+    if not name and not gh:
+        return ""
+    if name and gh and gh not in name:
+        return f"{name}({gh})"
+    return name or gh
+
+
+def _get_vm_contact_info(db: Session, vm_names) -> dict:
+    """从资产关联的信息系统获取虚拟机关联系统的管理员与负责人信息。"""
+    names = [n for n in set(vm_names or []) if n]
+    if not names:
+        return {}
+    rows = db.query(
+        SystemAssetLink.asset_key,
+        InfoSystem.manager_name, InfoSystem.manager_gh,
+        InfoSystem.owner_name, InfoSystem.owner_gh,
+    ).join(
+        InfoSystem, InfoSystem.id == SystemAssetLink.info_system_id,
+    ).filter(
+        SystemAssetLink.asset_type == "vm",
+        SystemAssetLink.asset_key.in_(names),
+    ).all()
+    collected = defaultdict(lambda: {"managers": [], "owners": []})
+    for vm_name, m_name, m_gh, o_name, o_gh in rows:
+        bucket = collected[vm_name]
+        mgr = _fmt_contact(m_name, m_gh)
+        if mgr and mgr not in bucket["managers"]:
+            bucket["managers"].append(mgr)
+        own = _fmt_contact(o_name, o_gh)
+        if own and own not in bucket["owners"]:
+            bucket["owners"].append(own)
+    return {
+        vm_name: {
+            "managers": "、".join(v["managers"]),
+            "owners": "、".join(v["owners"]),
+        }
+        for vm_name, v in collected.items()
+    }
+
+
+def _build_my_vms(db: Session, user: User, idx: _LinkIndex, scope: str = "self") -> list[dict]:
+    gh_me = str(user.gh or user.id)
+    if scope == "self":
+        # 本人数据范围：仅本人认领（负责人为本人）的虚拟机，避免展示未认领/他人数据导致无权限查看
+        rows = db.query(AssetInventory, VMInventory).join(
+            VMInventory, VMInventory.vm_name == AssetInventory.vm_name,
+        ).filter(
+            AssetInventory.owner_user_id == user.id,
+        ).all()
+    elif scope == "all":
+        rows = db.query(AssetInventory, VMInventory).join(
+            VMInventory, VMInventory.vm_name == AssetInventory.vm_name,
+        ).all()
+    else:
+        allowed_depts = get_scope_visible_dept_ids(db, user, scope) or set()
+        if not allowed_depts:
+            rows = []
+        else:
+            rows = db.query(AssetInventory, VMInventory).join(
+                VMInventory, VMInventory.vm_name == AssetInventory.vm_name,
+            ).outerjoin(User, User.id == AssetInventory.owner_user_id).filter(
+                or_(AssetInventory.department_id.in_(list(allowed_depts)),
+                    User.department_id.in_(list(allowed_depts)))
+            ).all()
 
     dept_names = {d.id: d.dwmc for d in db.query(Department).all()}
     backup_map = _get_backup_map(db, [vm.vm_name for _, vm in rows])
@@ -574,13 +641,36 @@ def _summarize_vms(items: list[dict]) -> dict:
     }
 
 
-def _build_my_systems(db: Session, user: User, idx: _LinkIndex) -> list[dict]:
+def _build_my_systems(db: Session, user: User, idx: _LinkIndex, scope: str = "self") -> list[dict]:
     gh = str(user.gh or user.id)
-    systems = db.query(InfoSystem).filter(
-        InfoSystem.manager_gh == gh,
+    q = db.query(InfoSystem).filter(
         InfoSystem.system_name.isnot(None),
         InfoSystem.system_name != "",
-    ).order_by(InfoSystem.system_name).all()
+    )
+    if scope == "self":
+        # 本人数据范围：管理员工号为本人；或管理员尚未指定时由本人创建/认领的系统
+        q = q.filter(or_(
+            InfoSystem.manager_gh == gh,
+            and_(
+                or_(InfoSystem.manager_gh.is_(None), InfoSystem.manager_gh == ""),
+                or_(InfoSystem.created_by == user.id, InfoSystem.claimed_by == user.id),
+            ),
+        ))
+    elif scope != "all":
+        allowed_depts = get_scope_visible_dept_ids(db, user, scope) or set()
+        if not allowed_depts:
+            return []
+        urows = db.query(User.gh, User.id).filter(User.department_id.in_(list(allowed_depts))).all()
+        ghs = [r[0] for r in urows if r[0]]
+        uids = [r[1] for r in urows]
+        conds = [InfoSystem.dept_id.in_(list(allowed_depts))]
+        if ghs:
+            conds.append(InfoSystem.manager_gh.in_(ghs))
+        if uids:
+            conds.append(InfoSystem.created_by.in_(uids))
+            conds.append(InfoSystem.claimed_by.in_(uids))
+        q = q.filter(or_(*conds))
+    systems = q.order_by(InfoSystem.system_name).all()
     if not systems:
         return []
 
@@ -645,11 +735,42 @@ def _build_my_systems(db: Session, user: User, idx: _LinkIndex) -> list[dict]:
     return result
 
 
-def _build_my_domains(db: Session, user: User, idx: _LinkIndex) -> list[dict]:
-    domains = db.query(DomainInventory).filter(
-        DomainInventory.owner_user_id == user.id,
-        DomainInventory.domain_name != "",
-    ).order_by(DomainInventory.domain_name).all()
+def _build_my_domains(db: Session, user: User, idx: _LinkIndex, scope: str = "self") -> list[dict]:
+    gh_me = str(user.gh or user.id)
+    if scope == "self":
+        # 本人数据范围：仅本人认领（负责人为本人）的域名，避免展示关联但属于他人的域名
+        domains = db.query(DomainInventory).filter(
+            DomainInventory.domain_name != "",
+            DomainInventory.owner_user_id == user.id,
+        ).order_by(DomainInventory.domain_name).all()
+    elif scope == "all":
+        domains = db.query(DomainInventory).filter(
+            DomainInventory.domain_name != "",
+        ).order_by(DomainInventory.domain_name).all()
+    else:
+        allowed_depts = get_scope_visible_dept_ids(db, user, scope) or set()
+        if not allowed_depts:
+            domains = []
+        else:
+            urows = db.query(User.id).filter(User.department_id.in_(list(allowed_depts))).all()
+            uids = [r[0] for r in urows] or [-1]
+            conds = [DomainInventory.department_id.in_(list(allowed_depts)), DomainInventory.owner_user_id.in_(uids)]
+            # 部门内信息系统的域名关联
+            sys_rows = db.query(InfoSystem).filter(or_(
+                InfoSystem.dept_id.in_(list(allowed_depts)),
+                InfoSystem.created_by.in_(uids),
+                InfoSystem.claimed_by.in_(uids),
+            )).all()
+            dep_domains = set()
+            for sr in sys_rows:
+                for d in _normalize_domains([sr.domain, sr.entry_url]):
+                    dep_domains.add(d.lower())
+            if dep_domains:
+                conds.append(func.lower(DomainInventory.domain_name).in_(list(dep_domains)))
+            domains = db.query(DomainInventory).filter(
+                DomainInventory.domain_name != "",
+                or_(*conds),
+            ).order_by(DomainInventory.domain_name).all()
     if not domains:
         return []
     dept_names = {d.id: d.dwmc for d in db.query(Department).all()}
@@ -677,7 +798,7 @@ def _build_my_domains(db: Session, user: User, idx: _LinkIndex) -> list[dict]:
     return result
 
 
-def _todo_counts(db: Session, user: User, top_dept: dict | None) -> dict:
+def _todo_counts(db: Session, user: User, top_dept: dict | None, scope: str = "self") -> dict:
     """待认领数量 = 本单位未认领 ∪ 未关联部门（未关联资产）的未认领数据。
 
     与信息资产管理页面筛选口径一致，按标识去重。
@@ -690,26 +811,28 @@ def _todo_counts(db: Session, user: User, top_dept: dict | None) -> dict:
     did = top_dept["id"] if top_dept else None
     role_val = current_user_role(user)
     is_normal = role_val not in ("admin", "dept_admin")
-    try:
-        visible = _get_visible_dept_ids(db, user)
-    except Exception:
+    # 待办数据范围按任务页所选范围：self/unit 使用本单位，dept 使用本部门子树，all 全校
+    if scope == "all":
         visible = None
+    elif scope == "dept":
+        visible = get_dept_subtree_ids(db, user) or ({user.department_id} if getattr(user, "department_id", None) else set())
+    else:
+        visible = get_unit_dept_ids(db, user)
 
     def _vm_unclaimed_dept(dept_id) -> set:
-        if dept_id is None:
-            return set()
         try:
-            sub_ids = _get_sub_dept_ids(db, dept_id)
-            if visible is not None:
-                sub_ids = [x for x in sub_ids if x in visible]
-            if not sub_ids:
-                return set()
-            ph = ",".join(str(int(x)) for x in sub_ids)
+            if scope == "all":
+                where = "1=1"
+            else:
+                if not visible:
+                    return set()
+                ph = ",".join(str(int(x)) for x in visible)
+                where = f"a.department_id IN ({ph})"
             rows = db.execute(text(
                 f"SELECT DISTINCT v.vm_name FROM vm_inventory v "
-                f"JOIN asset_inventory a ON v.vm_name = a.vm_name "
+                f"LEFT JOIN asset_inventory a ON v.vm_name = a.vm_name "
                 f"LEFT JOIN users u ON a.owner_user_id = u.id "
-                f"WHERE a.department_id IN ({ph}) AND v.vm_name IS NOT NULL AND v.vm_name != '' "
+                f"WHERE {where} AND v.vm_name IS NOT NULL AND v.vm_name != '' "
                 f"AND (COALESCE(u.name, u.username) IS NULL OR COALESCE(u.name, u.username) = '')"
             )).fetchall()
             return {r[0] for r in rows if r[0]}
@@ -761,14 +884,20 @@ def _todo_counts(db: Session, user: User, top_dept: dict | None) -> dict:
         except Exception:
             return []
 
-    # 虚拟机：本单位未认领 ∪ 未关联部门
+    # 虚拟机：所选范围未认领 ∪ 未关联部门
     vm_dept_set = _vm_unclaimed_dept(did)
     vm_unlinked_set = _vm_unclaimed_unlinked()
     vm_all_set = vm_dept_set | vm_unlinked_set
 
-    # 域名 / 信息系统
-    dom_dept = _domain_items(did) if did is not None else []
-    is_dept = _is_items(did) if did is not None else []
+    # 域名 / 信息系统（all 使用 -2 全部；dept 使用本人部门子树；self/unit 使用二级单位）
+    if scope == "all":
+        api_dept_id = -2
+    elif scope == "dept":
+        api_dept_id = getattr(user, "department_id", None) or did
+    else:
+        api_dept_id = did
+    dom_dept = _domain_items(api_dept_id) if api_dept_id is not None else []
+    is_dept = _is_items(api_dept_id) if api_dept_id is not None else []
     dom_unlinked = _domain_items(0)
     is_unlinked = _is_items(0)
 
@@ -821,24 +950,31 @@ def save_links(body: LinkConfigBody, db: Session = Depends(get_db), _=Depends(re
 
 
 @router.get("/personal")
-def personal_overview(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    """个人待办工作台数据。"""
+def personal_overview(
+    scope: str = Query("", max_length=16),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """个人待办工作台数据（按所选数据范围统计）。"""
     top_dept = _get_top_dept(db, current_user)
     idx = _LinkIndex(db)
+    eff_scope = resolve_requested_scope(db, current_user, "task_overview", scope or None)
 
-    my_vms = _build_my_vms(db, current_user, idx)
-    my_systems = _build_my_systems(db, current_user, idx)
-    my_domains = _build_my_domains(db, current_user, idx)
+    my_vms = _build_my_vms(db, current_user, idx, eff_scope)
+    my_systems = _build_my_systems(db, current_user, idx, eff_scope)
+    my_domains = _build_my_domains(db, current_user, idx, eff_scope)
 
     return {
+        "data_scope": eff_scope,
+        "scope_options": get_scope_options(db, current_user, "task_overview"),
         "user": {
             "id": current_user.id,
             "name": current_user.name or current_user.username,
             "gh": current_user.gh or "",
-            "role": current_user.role.value if hasattr(current_user.role, "value") else str(current_user.role),
+            "role": current_user_role(current_user),
         },
         "dept": top_dept or {"id": None, "name": ""},
-        "todo": _todo_counts(db, current_user, top_dept),
+        "todo": _todo_counts(db, current_user, top_dept, eff_scope),
         "links": _get_links(db),
         "my_vms": {
             "summary": _summarize_vms(my_vms),
@@ -869,12 +1005,14 @@ def list_my_vms(
     filter: str = Query("", max_length=32, description="backup/no_backup/qax/no_qax/alerts/no_alerts"),
     page: int = Query(1, ge=1),
     size: int = Query(20, ge=1, le=200),
+    scope: str = Query("", max_length=16),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """我的虚拟机安全状态清单（筛选/搜索/分页）。"""
+    """我的虚拟机安全状态清单（筛选/搜索/分页，按数据范围）。"""
     idx = _LinkIndex(db)
-    all_items = _build_my_vms(db, current_user, idx)
+    eff_scope = resolve_requested_scope(db, current_user, "task_overview", scope or None)
+    all_items = _build_my_vms(db, current_user, idx, eff_scope)
     if search:
         kw = search.lower()
         all_items = [it for it in all_items if (
@@ -934,6 +1072,24 @@ def _serialize_alert(a: QianXinAlert) -> dict:
     }
 
 
+def _vm_visible_in_scope(db: Session, user: User, asset: AssetInventory, scope: str) -> bool:
+    """校验虚拟机在当前数据范围内是否可查看（与待办任务列表口径保持一致）。"""
+    if not asset:
+        return False
+    if _is_admin(user) or asset.owner_user_id == user.id:
+        return True
+    if scope == "all":
+        return True
+    if scope == "self":
+        return False
+    allowed_depts = get_scope_visible_dept_ids(db, user, scope) or set()
+    owner_dept = None
+    if asset.owner_user_id:
+        _u = db.query(User).get(asset.owner_user_id)
+        owner_dept = _u.department_id if _u else None
+    return (asset.department_id in allowed_depts) or (owner_dept in allowed_depts)
+
+
 @router.get("/vm-detail")
 def my_vm_detail(
     vm_name: str = Query(..., min_length=1, max_length=255),
@@ -942,19 +1098,23 @@ def my_vm_detail(
     search: str = Query("", max_length=256),
     level: str = Query("", max_length=32),
     deal_status: int = Query(None),
+    scope: str = Query("", max_length=16),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """我的虚拟机安全详情：VM 信息 + 备份 + 椒图服务器 + 告警列表。"""
+    """虚拟机详情：VM 信息 + 管理员/负责人 + 备份 + 椒图服务器 + 告警列表（按数据范围校验）。"""
+    eff_scope = resolve_requested_scope(db, current_user, "task_overview", scope or None)
     asset = db.query(AssetInventory).filter(AssetInventory.vm_name == vm_name).first()
-    if not asset or (asset.owner_user_id != current_user.id and not _is_admin(current_user)):
+    if not asset:
+        raise HTTPException(status_code=404, detail="未找到该虚拟机或无权查看")
+    if not _vm_visible_in_scope(db, current_user, asset, eff_scope):
         raise HTTPException(status_code=404, detail="未找到该虚拟机或无权查看")
     vm_row = db.query(VMInventory).filter(VMInventory.vm_name == vm_name).first()
     if not vm_row:
         raise HTTPException(status_code=404, detail="虚拟机不存在")
 
     idx = _LinkIndex(db)
-    vm_items = _build_my_vms(db, current_user, idx)
+    vm_items = _build_my_vms(db, current_user, idx, eff_scope)
     vm_item = next((x for x in vm_items if x["vm_name"] == vm_name), None)
     if vm_item is None:
         # 管理员查看他人虚拟机时，构造基础信息
@@ -1049,7 +1209,15 @@ def my_vm_detail(
             "total": total, "page": page, "size": size,
         }
 
+    # 当前管理员（虚拟机认领人）与负责人（关联信息系统的管理员/负责人）信息
+    owner = db.query(User).get(asset.owner_user_id) if asset.owner_user_id else None
+    contacts = _get_vm_contact_info(db, [vm_name]).get(vm_name, {})
     vm_item["owner_user_id"] = asset.owner_user_id
+    vm_item["owner_name"] = (owner.name or owner.username) if owner else ""
+    vm_item["owner_gh"] = (owner.gh or "") if owner else ""
+    vm_item["owner_phone"] = ((owner.phone or owner.mobile or "") if owner else "")
+    vm_item["system_managers"] = contacts.get("managers", "")
+    vm_item["system_owners"] = contacts.get("owners", "")
     vm_item["can_edit_local_remark"] = bool(
         _is_admin(current_user) or (asset.owner_user_id == current_user.id)
     )
@@ -1113,9 +1281,10 @@ def my_vm_assets(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """我的虚拟机椒图资产详情：端口 / 进程 / 软件列表。"""
+    """我的虚拟机椒图资产详情：端口 / 进程 / 软件列表（按数据范围校验）。"""
+    eff_scope = resolve_requested_scope(db, current_user, "task_overview", None)
     asset = db.query(AssetInventory).filter(AssetInventory.vm_name == vm_name).first()
-    if not asset or (asset.owner_user_id != current_user.id and not _is_admin(current_user)):
+    if not _vm_visible_in_scope(db, current_user, asset, eff_scope):
         raise HTTPException(status_code=404, detail="未找到该虚拟机或无权查看")
     vm_row = db.query(VMInventory).filter(VMInventory.vm_name == vm_name).first()
     if not vm_row:

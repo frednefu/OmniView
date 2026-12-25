@@ -3,13 +3,13 @@
     <div class="page-header">
       <h2>信息系统维护</h2>
       <div class="header-actions">
-        <template v-if="authStore.isAdmin">
+        <template v-if="authStore.can('info_systems','edit')">
           <el-button @click="openImportDlg">导入Excel</el-button>
           <input ref="fileInput" type="file" accept=".xlsx" style="display:none" @change="onFileChange" />
           <el-button type="primary" @click="handleExport">导出Excel</el-button>
           <el-button type="warning" @click="handleSync" :loading="syncLoading">数据同步</el-button>
         </template>
-        <el-button type="success" @click="openCreate">添加系统</el-button>
+        <el-button v-if="authStore.can('info_systems','edit')" type="success" @click="openCreate">添加系统</el-button>
       </div>
     </div>
     <div class="filter-bar">
@@ -34,7 +34,7 @@
         <el-option v-for="t in ['在线','离线']" :key="t" :label="t" :value="t"/>
       </el-select>
       <span style="color:#909399;font-size:13px;line-height:32px;white-space:nowrap">共 {{total}} 条</span>
-      <el-button v-if="authStore.isAdmin && selectedIds.length>0" type="danger" @click="handleBatchDelete">批量删除 ({{selectedIds.length}})</el-button>
+      <el-button v-if="authStore.can('info_systems','edit') && selectedIds.length>0" type="danger" @click="handleBatchDelete">批量删除 ({{selectedIds.length}})</el-button>
       <el-button v-if="selectedIds.length>0" type="success" size="small" @click="handleBatchClaim">批量认领 ({{selectedIds.length}})</el-button>
       <el-button v-if="selectedIds.length>0" type="warning" size="small" @click="handleBatchRevoke">批量撤销 ({{selectedIds.length}})</el-button>
       <el-button v-if="selectedIds.length>0" type="danger" size="small" @click="handleBatchCancel">申请注销 ({{selectedIds.length}})</el-button>
@@ -64,9 +64,9 @@
       </el-table-column>
       <el-table-column label="操作" width="100" fixed="right">
         <template #default="{row}">
-          <template v-if="authStore.isAdmin || row.created_by === authStore.user?.id || (authStore.user?.gh && authStore.user.gh === row.manager_gh)">
-            <el-tooltip content="编辑"><el-button link type="primary" :icon="Edit" size="small" @click="openEdit(row)"/></el-tooltip>
-            <el-tooltip content="删除"><el-button link type="danger" :icon="Delete" size="small" @click="handleDelete(row)"/></el-tooltip>
+          <template v-if="authStore.can('info_systems','edit') || authStore.can('info_systems','delete')">
+            <el-tooltip v-if="authStore.can('info_systems','edit')" content="编辑"><el-button link type="primary" :icon="Edit" size="small" @click="openEdit(row)"/></el-tooltip>
+            <el-tooltip v-if="authStore.can('info_systems','delete')" content="删除"><el-button link type="danger" :icon="Delete" size="small" @click="handleDelete(row)"/></el-tooltip>
           </template>
           <span v-else style="color:#c0c4cc;font-size:12px">-</span>
         </template>

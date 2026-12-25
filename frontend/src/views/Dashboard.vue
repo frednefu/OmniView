@@ -5,36 +5,38 @@
         <h2>仪表盘</h2>
         <p class="page-desc">全栈资源概览 · 交换机 / vCenter / F5 / ZDNS / 椒图</p>
       </div>
-      <el-button text @click="refreshAll" :loading="refreshing">
-        <el-icon><Refresh /></el-icon>刷新
-      </el-button>
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        <el-button text @click="refreshAll" :loading="refreshing">
+          <el-icon><Refresh /></el-icon>刷新
+        </el-button>
+      </div>
     </div>
 
-    <!-- ═══════════ 普通用户：个人统计卡片 ═══════════ -->
-    <template v-if="!authStore.isAdmin">
+    <!-- ═══════════ 数据范围统计卡片（个人/部门/单位/全校） ═══════════ -->
+    <template v-if="!isAdminView">
       <el-row :gutter="16" class="stat-row">
         <el-col :span="6">
           <div class="stat-card" @click="go('/sys/assets')">
             <div class="stat-icon" style="background:linear-gradient(135deg,#6366f1,#818cf8)"><el-icon :size="22"><Monitor /></el-icon></div>
-            <div class="stat-info"><div class="stat-value">{{ personal.my_vms }}</div><div class="stat-title">我的虚拟机</div></div>
+            <div class="stat-info"><div class="stat-value">{{ personal.my_vms }}</div><div class="stat-title">虚拟机</div></div>
           </div>
         </el-col>
         <el-col :span="6">
           <div class="stat-card" @click="go('/sys/assets')">
             <div class="stat-icon" style="background:linear-gradient(135deg,#10b981,#34d399)"><el-icon :size="22"><Connection /></el-icon></div>
-            <div class="stat-info"><div class="stat-value">{{ personal.my_domains }}</div><div class="stat-title">我的域名</div></div>
+            <div class="stat-info"><div class="stat-value">{{ personal.my_domains }}</div><div class="stat-title">域名</div></div>
           </div>
         </el-col>
         <el-col :span="6">
           <div class="stat-card" @click="go('/sys/info-systems')">
             <div class="stat-icon" style="background:linear-gradient(135deg,#f59e0b,#fbbf24)"><el-icon :size="22"><Discount /></el-icon></div>
-            <div class="stat-info"><div class="stat-value">{{ personal.my_systems }}</div><div class="stat-title">我的信息系统</div></div>
+            <div class="stat-info"><div class="stat-value">{{ personal.my_systems }}</div><div class="stat-title">信息系统</div></div>
           </div>
         </el-col>
         <el-col :span="6">
           <div class="stat-card" @click="go('/sys/djdj')">
             <div class="stat-icon" style="background:linear-gradient(135deg,#06b6d4,#22d3ee)"><el-icon :size="22"><CircleCheck /></el-icon></div>
-            <div class="stat-info"><div class="stat-value">{{ personal.my_djdj }}</div><div class="stat-title">我的等保</div></div>
+            <div class="stat-info"><div class="stat-value">{{ personal.my_djdj }}</div><div class="stat-title">等保</div></div>
           </div>
         </el-col>
       </el-row>
@@ -42,13 +44,13 @@
         <el-col :span="6">
           <div class="stat-card" @click="go('/sys/supply-chain')">
             <div class="stat-icon" style="background:linear-gradient(135deg,#8b5cf6,#a78bfa)"><el-icon :size="22"><OfficeBuilding /></el-icon></div>
-            <div class="stat-info"><div class="stat-value">{{ personal.my_supply_chain }}</div><div class="stat-title">我的供应链</div></div>
+            <div class="stat-info"><div class="stat-value">{{ personal.my_supply_chain }}</div><div class="stat-title">供应链</div></div>
           </div>
         </el-col>
         <el-col :span="6">
           <div class="stat-card" @click="go('/subnets')">
             <div class="stat-icon" style="background:linear-gradient(135deg,#ef4444,#f87171)"><el-icon :size="22"><Grid /></el-icon></div>
-            <div class="stat-info"><div class="stat-value">{{ personal.my_subnets }}</div><div class="stat-title">我的地址段</div></div>
+            <div class="stat-info"><div class="stat-value">{{ personal.my_subnets }}</div><div class="stat-title">地址段</div></div>
           </div>
         </el-col>
       </el-row>
@@ -89,7 +91,7 @@
       </el-row>
       <!-- 个人子网 IP 利用率 -->
       <el-card shadow="hover" class="chart-card" style="margin-top:16px">
-        <template #header>我的地址段 IP 利用率</template>
+        <template #header>地址段 IP 利用率</template>
         <div v-if="personal.subnet_utilization && personal.subnet_utilization.length>0" ref="personalBarRef" class="chart-container"></div>
         <el-empty v-else description="暂无地址段数据" />
       </el-card>
@@ -529,6 +531,8 @@ import api from '@/api'
 const authStore = useAuthStore()
 
 const router = useRouter()
+// 非管理员登录后展示按当前角色数据范围统计的仪表盘（范围由授权管理中该角色配置决定）
+const isAdminView = computed(() => authStore.isAdmin)
 
 // ── 状态 ──
 const stats = reactive({
@@ -838,9 +842,11 @@ async function fetchPersonalOccupiedIps() {
 
 async function refreshAll() {
   refreshing.value = true
-  const tasks = [fetchStats(), fetchUtilization()]
-  if (!authStore.isAdmin) tasks.push(fetchPersonal())
-  await Promise.all(tasks)
+  if (isAdminView.value) {
+    await Promise.all([fetchStats(), fetchUtilization()])
+  } else {
+    await fetchPersonal()
+  }
   refreshing.value = false
 }
 
@@ -1158,7 +1164,7 @@ function disposeCharts() {
 }
 
 onMounted(() => {
-  if (authStore.isAdmin) { fetchStats(); fetchUtilization() }
+  if (isAdminView.value) { fetchStats(); fetchUtilization() }
   else { fetchPersonal() }
 })
 

@@ -41,7 +41,7 @@ const routes = [
         path: 'task-overview/vm',
         name: 'TaskVMDetail',
         component: () => import('@/views/TaskVMDetail.vue'),
-        meta: { title: '虚拟机安全详情' },
+        meta: { title: '虚拟机详情' },
       },
       {
         path: 'task-overview/systems',
@@ -158,6 +158,18 @@ const routes = [
         meta: { title: '历史记录' },
       },
       {
+        path: 'sys/roles',
+        name: 'RoleManage',
+        component: () => import('@/views/system/RoleManage.vue'),
+        meta: { title: '角色管理' },
+      },
+      {
+        path: 'sys/permissions',
+        name: 'PermissionManage',
+        component: () => import('@/views/system/PermissionManage.vue'),
+        meta: { title: '授权管理' },
+      },
+      {
         path: 'sys/settings',
         name: 'SystemSettings',
         component: () => import('@/views/system/SystemSettings.vue'),
@@ -260,6 +272,12 @@ const routes = [
         meta: { title: 'F5运维', admin: true },
       },
       {
+        path: 'sys/ops/dns',
+        name: 'DnsOps',
+        component: () => import('@/views/ops/DnsOps.vue'),
+        meta: { title: 'DNS运维' },
+      },
+      {
         path: 'asset-profile',
         name: 'AssetProfile',
         component: () => import('@/views/AssetProfile.vue'),
@@ -298,7 +316,64 @@ const router = createRouter({
   routes,
 })
 
-router.beforeEach((to, from, next) => {
+const ROUTE_PERMISSIONS = {
+  '/dashboard': 'dashboard',
+  '/task-overview': 'task_overview',
+  '/task-overview/vms': 'task_overview',
+  '/task-overview/vm': 'task_overview',
+  '/task-overview/systems': 'task_overview',
+  '/task-overview/domains': 'task_overview',
+  '/asset-profile': 'asset_profile',
+  '/monitor/overview': 'monitor_overview',
+  '/monitor/link': 'monitor_link',
+  '/switches': 'switches',
+  '/vcenters': 'vcenters',
+  '/f5': 'f5',
+  '/zdns': 'zdns',
+  '/qax': 'qax',
+  '/results': 'network_results',
+  '/routes': 'network_routes',
+  '/subnets': 'network_subnets',
+  '/scan-monitor': 'scan_monitor',
+  '/scan-logs': 'scan_logs',
+  '/history': 'history',
+  '/sys/settings': 'system_settings',
+  '/sys/api-config': 'api_config',
+  '/sys/shared-links': 'shared_links',
+  '/sys/operation-logs': 'operation_logs',
+  '/sys/assets': 'assets',
+  '/sys/info-systems': 'info_systems',
+  '/sys/djdj': 'djdj',
+  '/sys/icp': 'icp',
+  '/sys/supply-chain': 'supply_chain',
+  '/dingjia': 'dingjia',
+  '/sys/departments': 'departments',
+  '/sys/roles': 'role_manage',
+  '/sys/permissions': 'permission_manage',
+  '/sys/accounts': 'accounts',
+  '/sys/workers': 'workers',
+  '/sys/backup': 'system_backup',
+  '/sys/scheduler': 'scheduler',
+  '/sys/ops/f5': 'f5_ops',
+  '/sys/ops/dns': 'dns_ops',
+  '/search': 'asset_profile',
+}
+
+function routePermission(path) {
+  if (ROUTE_PERMISSIONS[path]) return ROUTE_PERMISSIONS[path]
+  // 详情页按模块前缀映射
+  if (path.startsWith('/monitor/')) return path === '/monitor/overview' ? 'monitor_overview' : 'monitor_link'
+  const prefixes = [
+    ['/switches', 'switches'], ['/vcenters', 'vcenters'], ['/f5', 'f5'], ['/zdns', 'zdns'],
+    ['/qax', 'qax'], ['/dingjia', 'dingjia'], ['/qax', 'qax'],
+  ]
+  for (const [prefix, key] of prefixes) {
+    if (path === prefix || path.startsWith(prefix + '/')) return key
+  }
+  return null
+}
+
+router.beforeEach(async (to, from, next) => {
   const authStore = useAuthStore()
 
   // CAS 回调：从 URL 中提取 token
@@ -306,7 +381,6 @@ router.beforeEach((to, from, next) => {
   if (casToken && typeof casToken === 'string') {
     localStorage.setItem('token', casToken)
     authStore.token = casToken
-    // 获取用户信息后跳转
     authStore.fetchUser().finally(() => {
       const cleanQuery = { ...to.query }
       delete cleanQuery.cas_token
@@ -318,12 +392,25 @@ router.beforeEach((to, from, next) => {
   if (to.meta.public) {
     next()
   } else if (!authStore.token) {
-    // 访问系统时直接跳转 CAS 认证，/login 页面手动登录
     window.location.href = '/api/auth/cas/login'
     return
-  } else if (to.meta.admin && !authStore.isAdmin) {
-    next('/dashboard')
   } else {
+    // 首次进入或无权限信息时，先拉取当前用户权限
+    if (!authStore.user || !authStore.user.permissions) {
+      try { await authStore.fetchUser() } catch { /* 由 fetchUser 处理登出 */ }
+    }
+    if (!authStore.token) return
+    const key = routePermission(to.path)
+    if (key && !authStore.can(key, 'view')) {
+      const fallback = ['/dashboard', '/task-overview', '/profile'].find(p => {
+        const k = routePermission(p)
+        return !k || authStore.can(k, 'view')
+      }) || '/profile'
+      if (to.path !== fallback) {
+        next({ path: fallback, replace: true })
+        return
+      }
+    }
     next()
   }
 })
