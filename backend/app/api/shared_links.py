@@ -11,13 +11,21 @@ from app.database import get_db
 from app.models.shared_link import SharedLink, _gen_token
 from app.models.info_system import SupplyChain, InfoSystem
 from app.api.deps import get_current_user, require_admin
+from app.services.rbac_service import has_permission
 
 router = APIRouter(prefix="/shared-links", tags=["外链填报"])
+
+_TARGET_PERM_KEY = {"supply_chain": "supply_chain", "info_system": "info_systems"}
 
 
 def _is_admin(u):
     from app.services.rbac_service import is_active_admin
     return is_active_admin(u)
+
+
+def _require_perm(db: Session, user, key: str, action: str):
+    if not has_permission(db, user, key, action):
+        raise HTTPException(403, f"无「{key}」权限（{action}），无法执行外链操作")
 
 TZ = timezone(timedelta(hours=8))
 
@@ -66,7 +74,8 @@ def _check_pwd(pwd: str, hashed: str | None) -> bool:
 @router.get("")
 def list_all_links(page: int = Query(1, ge=1), size: int = Query(20, ge=1, le=100),
                   search: str = Query(""), db: Session = Depends(get_db), user=Depends(get_current_user)):
-    """查看外链（管理员全部，普通用户只看自己的）。"""
+    """查看外链管理列表（需外链管理查看权限；管理员全部，普通用户只看自己的）。"""
+    _require_perm(db, user, "shared_links", "view")
     from app.models.user import User
     q = db.query(SharedLink)
     # 非管理员只看自己创建的
@@ -96,17 +105,24 @@ def list_all_links(page: int = Query(1, ge=1), size: int = Query(20, ge=1, le=10
 
 @router.post("")
 def create_link(body: CreateLinkBody, db: Session = Depends(get_db), user=Depends(get_current_user)):
-    """创建外链。"""
+    """创建外链：供应链外链与“添加/编辑供应链”使用同一权限；信息系统外链与编辑信息系统同权限。"""
+    target_key = _TARGET_PERM_KEY.get(body.target_type)
+    if not target_key:
+        raise HTTPException(400, "不支持的目标类型")
     if body.target_type == "supply_chain":
         target = db.query(SupplyChain).get(body.target_id)
         if not target:
             raise HTTPException(404, "供应链记录不存在")
-    elif body.target_type == "info_system":
+        _require_perm(db, user, "supply_chain", "edit")
+        if not _is_admin(user):
+            from app.api.info_systems import _is_supply_chain_mine, _my_supply_chain_vendor_names
+            if not _is_supply_chain_mine(target, user, _my_supply_chain_vendor_names(db, user)):
+                raise HTTPException(403, "只能为本人的供应链数据创建外链")
+    else:
         target = db.query(InfoSystem).get(body.target_id)
         if not target:
             raise HTTPException(404, "信息系统记录不存在")
-    else:
-        raise HTTPException(400, "不支持的目标类型")
+        _require_perm(db, user, "info_systems", "edit")
 
     link = SharedLink(
         token=_gen_token(),
@@ -137,7 +153,12 @@ def create_link(body: CreateLinkBody, db: Session = Depends(get_db), user=Depend
 @router.get("/by-target")
 def list_links(target_type: str = "supply_chain", target_id: int = Query(...),
                db: Session = Depends(get_db), user=Depends(get_current_user)):
-    """查询某个记录的所有外链（非管理员仅能查看自己创建的外链）。"""
+    """查询某个记录的外链（需目标模块查看权限或外链管理查看权限；非管理员仅返回自己创建的外链）。"""
+    target_key = _TARGET_PERM_KEY.get(target_type)
+    if not target_key:
+        raise HTTPException(400, "不支持的目标类型")
+    if not (has_permission(db, user, target_key, "view") or has_permission(db, user, "shared_links", "view")):
+        raise HTTPException(403, "无权限查看该记录的外链")
     q = db.query(SharedLink).filter(
         SharedLink.target_type == target_type,
         SharedLink.target_id == target_id,
@@ -157,12 +178,17 @@ def list_links(target_type: str = "supply_chain", target_id: int = Query(...),
 
 @router.put("/{token}/toggle")
 def toggle_link(token: str, db: Session = Depends(get_db), user=Depends(get_current_user)):
-    """手动启用/关闭外链。"""
+    """手动启用/关闭外链（目标模块编辑权限或外链管理编辑权限，仅本人创建或管理员）。"""
     link = db.query(SharedLink).filter(SharedLink.token == token).first()
     if not link:
         raise HTTPException(404, "外链不存在")
-    if not _is_admin(user) and link.created_by != user.id:
-        raise HTTPException(403, "只能操作自己创建的外链")
+    if not _is_admin(user):
+        if link.created_by != user.id:
+            raise HTTPException(403, "只能操作自己创建的外链")
+        target_key = _TARGET_PERM_KEY.get(link.target_type)
+        if not (has_permission(db, user, "shared_links", "edit")
+                or (target_key and has_permission(db, user, target_key, "edit"))):
+            raise HTTPException(403, "无权限操作此外链")
     link.is_active = not link.is_active
     db.commit()
     return {"message": "已启用" if link.is_active else "已关闭", "is_active": link.is_active}
@@ -170,12 +196,17 @@ def toggle_link(token: str, db: Session = Depends(get_db), user=Depends(get_curr
 
 @router.delete("/{token}")
 def delete_link(token: str, db: Session = Depends(get_db), user=Depends(get_current_user)):
-    """删除外链。"""
+    """删除外链（目标模块编辑权限或外链管理删除权限，仅本人创建或管理员）。"""
     link = db.query(SharedLink).filter(SharedLink.token == token).first()
     if not link:
         raise HTTPException(404, "外链不存在")
-    if not _is_admin(user) and link.created_by != user.id:
-        raise HTTPException(403, "只能删除自己创建的外链")
+    if not _is_admin(user):
+        if link.created_by != user.id:
+            raise HTTPException(403, "只能删除自己创建的外链")
+        target_key = _TARGET_PERM_KEY.get(link.target_type)
+        if not (has_permission(db, user, "shared_links", "delete")
+                or (target_key and has_permission(db, user, target_key, "edit"))):
+            raise HTTPException(403, "无权限删除此外链")
     db.delete(link)
     db.commit()
     return {"message": "已删除"}

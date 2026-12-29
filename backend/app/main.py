@@ -326,6 +326,14 @@ def _resolve_permission_key(method: str, path: str):
         return "monitor_link"
     if p.startswith("/assets"):
         return "assets"
+    # 供应链信息维护、等保信息维护使用各自独立的权限（先于 info-systems 通用权限匹配）
+    if p.startswith("/info-systems/supply-chain"):
+        return "supply_chain"
+    if p == "/info-systems/djdj" or p.startswith("/info-systems/djdj/"):
+        return "djdj"
+    # 批量认领/撤销/注销按 model 在接口内部校验对应菜单权限
+    if p.rstrip("/") in ("/info-systems/batch-claim", "/info-systems/batch-revoke", "/info-systems/batch-cancel"):
+        return None
     if p.startswith("/info-systems"):
         return "info_systems"
     if p.startswith("/results"):
@@ -360,8 +368,9 @@ def _resolve_permission_key(method: str, path: str):
         return "system_backup"
     if p.startswith("/sys/api-config"):
         return "api_config"
+    # 外链接口在 shared_links.py 内按目标类型权限（供应链/信息系统）与共享外链权限分别校验
     if p.startswith("/shared-links"):
-        return "shared_links"
+        return None
     if p.startswith("/users"):
         return "accounts"
     if p.startswith("/system"):
@@ -421,6 +430,9 @@ async def rbac_permission_middleware(request: Request, call_next):
                         action = "view"
                     elif method == "POST" and path.rstrip("/").endswith(_scan_suffixes):
                         action = "view"
+                    elif method == "DELETE" and "/delete-image/" in path:
+                        # 删除记录图片属于编辑操作，使用编辑权限
+                        action = "edit"
                     elif method == "DELETE" or (
                         method == "POST" and any(seg in path for seg in ("/batch-delete", "/delete", "/reset-all", "/clear-all"))
                     ):

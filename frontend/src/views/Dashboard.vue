@@ -54,6 +54,36 @@
           </div>
         </el-col>
       </el-row>
+      <!-- 精简风险指标 -->
+      <el-row :gutter="12" class="metric-row">
+        <el-col :xs="24" :sm="8">
+          <div class="metric-card metric-danger" @click="goVMFilter('alerts')">
+            <div class="metric-icon"><el-icon :size="16"><Warning /></el-icon></div>
+            <div class="metric-main">
+              <div class="metric-line"><span class="metric-value">{{ personal.my_qax_alerts ?? 0 }}</span><span class="metric-unit">条</span></div>
+              <div class="metric-label">椒图告警<span v-if="(personal.my_qax_alerts_unhandled ?? 0) > 0" class="metric-chip chip-danger">未处置 {{ personal.my_qax_alerts_unhandled }}</span></div>
+            </div>
+          </div>
+        </el-col>
+        <el-col :xs="24" :sm="8">
+          <div class="metric-card metric-warning" @click="goVMFilter('no_backup')">
+            <div class="metric-icon"><el-icon :size="16"><FolderOpened /></el-icon></div>
+            <div class="metric-main">
+              <div class="metric-line"><span class="metric-value">{{ personal.my_vm_unbacked ?? 0 }}</span><span class="metric-unit">台</span></div>
+              <div class="metric-label">未备份虚拟机</div>
+            </div>
+          </div>
+        </el-col>
+        <el-col :xs="24" :sm="8">
+          <div class="metric-card metric-purple" @click="goVMFilter('no_qax')">
+            <div class="metric-icon"><el-icon :size="16"><Monitor /></el-icon></div>
+            <div class="metric-main">
+              <div class="metric-line"><span class="metric-value">{{ personal.my_vm_no_qax ?? 0 }}</span><span class="metric-unit">台</span></div>
+              <div class="metric-label">未安装椒图虚拟机</div>
+            </div>
+          </div>
+        </el-col>
+      </el-row>
       <!-- 饼图：VM/域名/信息系统分解 -->
       <el-row :gutter="16" style="margin-top:16px">
         <el-col :span="8">
@@ -89,10 +119,55 @@
           </el-card>
         </el-col>
       </el-row>
-      <!-- 个人子网 IP 利用率 -->
-      <el-card shadow="hover" class="chart-card" style="margin-top:16px">
-        <template #header>地址段 IP 利用率</template>
-        <div v-if="personal.subnet_utilization && personal.subnet_utilization.length>0" ref="personalBarRef" class="chart-container"></div>
+      <!-- 地址段 IP 利用率（圆环卡片 + 分页） -->
+      <el-card shadow="hover" class="chart-card subnet-util-card" style="margin-top:16px">
+        <template #header>
+          <div class="subnet-util-header">
+            <span>地址段 IP 利用率</span>
+            <span v-if="subnetUtilTotal > 0" class="subnet-util-total">共 {{ subnetUtilTotal }} 个地址段</span>
+          </div>
+        </template>
+        <template v-if="subnetUtilTotal > 0">
+          <div class="subnet-grid">
+            <div
+              v-for="item in pagedSubnetUtil"
+              :key="item.subnet_id"
+              class="subnet-card"
+              @click="openPersonalOccupied(item)"
+            >
+              <div class="subnet-title-row">
+                <div class="subnet-name" :title="item.name || item.subnet_cidr">{{ item.name || '未命名地址段' }}</div>
+                <span class="subnet-cidr">{{ item.subnet_cidr }}</span>
+              </div>
+              <div class="subnet-card-body">
+                <div class="subnet-ring" :style="ringStyle(item)">
+                  <div class="subnet-ring-hole">
+                    <div class="ring-pct" :style="{ color: ringColor(item.utilization_pct) }">{{ item.utilization_pct }}%</div>
+                    <div class="ring-label">利用率</div>
+                  </div>
+                </div>
+                <div class="subnet-stats">
+                  <div class="subnet-stat"><span>已用</span><b class="c-used">{{ item.used_ips }}</b></div>
+                  <div class="subnet-stat"><span>可用</span><b class="c-free">{{ item.free_ips }}</b></div>
+                  <div class="subnet-stat"><span>总计</span><b>{{ item.total_ips }}</b></div>
+                </div>
+              </div>
+              <div class="subnet-click-tip">点击圆环查看已占用 IP</div>
+            </div>
+          </div>
+          <div class="subnet-pagination">
+            <el-pagination
+              v-model:current-page="subnetUtilPage"
+              v-model:page-size="subnetUtilPageSize"
+              :total="subnetUtilTotal"
+              :page-sizes="[8, 12, 16, 24]"
+              layout="total, sizes, prev, pager, next"
+              background
+              small
+              @size-change="onSubnetPageSizeChange"
+            />
+          </div>
+        </template>
         <el-empty v-else description="暂无地址段数据" />
       </el-card>
       <!-- 已占用 IP 对话框 -->
@@ -243,6 +318,37 @@
       </el-col>
     </el-row>
 
+    <!-- 精简风险指标 -->
+    <el-row :gutter="12" class="metric-row">
+      <el-col :xs="24" :sm="8">
+        <div class="metric-card metric-danger" @click="goVMFilter('alerts')">
+          <div class="metric-icon"><el-icon :size="16"><Warning /></el-icon></div>
+          <div class="metric-main">
+            <div class="metric-line"><span class="metric-value">{{ stats.qax_alert_count ?? 0 }}</span><span class="metric-unit">条</span></div>
+            <div class="metric-label">椒图告警<span v-if="(stats.qax_alert_unhandled ?? 0) > 0" class="metric-chip chip-danger">未处置 {{ stats.qax_alert_unhandled }}</span></div>
+          </div>
+        </div>
+      </el-col>
+      <el-col :xs="24" :sm="8">
+        <div class="metric-card metric-warning" @click="goVMFilter('no_backup')">
+          <div class="metric-icon"><el-icon :size="16"><FolderOpened /></el-icon></div>
+          <div class="metric-main">
+            <div class="metric-line"><span class="metric-value">{{ stats.vm_unbacked_count ?? 0 }}</span><span class="metric-unit">台</span></div>
+            <div class="metric-label">未备份虚拟机</div>
+          </div>
+        </div>
+      </el-col>
+      <el-col :xs="24" :sm="8">
+        <div class="metric-card metric-purple" @click="goVMFilter('no_qax')">
+          <div class="metric-icon"><el-icon :size="16"><Monitor /></el-icon></div>
+          <div class="metric-main">
+            <div class="metric-line"><span class="metric-value">{{ stats.vm_no_qax_count ?? 0 }}</span><span class="metric-unit">台</span></div>
+            <div class="metric-label">未安装椒图虚拟机</div>
+          </div>
+        </div>
+      </el-col>
+    </el-row>
+
     <!-- ═══════════ 图表第一行 ═══════════ -->
     <el-row :gutter="16" class="chart-row">
       <el-col :span="6">
@@ -281,8 +387,8 @@
         <el-card shadow="hover" class="chart-card">
           <template #header>
             <div class="card-header">
-              <strong>IP 利用率</strong>
-              <span class="card-hint" v-if="subnets.length">{{ subnets.length }} 个地址段 · 点击柱子查看已占用 IP</span>
+              <strong>地址段 IP 利用率</strong>
+              <span class="card-hint" v-if="subnets.length">共 {{ adminSubnetTotal }} 个地址段 · 点击圆环查看已占用 IP</span>
             </div>
           </template>
           <div v-if="subnets.length === 0" class="empty-chart">
@@ -290,7 +396,46 @@
               <el-button type="primary" size="small" @click="go('/subnets')">管理地址段</el-button>
             </el-empty>
           </div>
-          <div v-else ref="subnetBarRef" class="chart-container"></div>
+          <template v-else>
+            <div class="subnet-grid">
+              <div
+                v-for="item in pagedAdminSubnets"
+                :key="item.subnet_id"
+                class="subnet-card"
+                @click="openAdminOccupied(item)"
+              >
+                <div class="subnet-title-row">
+                  <div class="subnet-name" :title="item.name || item.subnet_cidr">{{ item.name || '未命名地址段' }}</div>
+                  <span class="subnet-cidr">{{ item.subnet_cidr }}</span>
+                </div>
+                <div class="subnet-card-body">
+                  <div class="subnet-ring" :style="ringStyle(item)">
+                    <div class="subnet-ring-hole">
+                      <div class="ring-pct" :style="{ color: ringColor(item.utilization_pct) }">{{ item.utilization_pct }}%</div>
+                      <div class="ring-label">利用率</div>
+                    </div>
+                  </div>
+                  <div class="subnet-stats">
+                    <div class="subnet-stat"><span>已用</span><b class="c-used">{{ item.used_ips }}</b></div>
+                    <div class="subnet-stat"><span>可用</span><b class="c-free">{{ item.free_ips }}</b></div>
+                    <div class="subnet-stat"><span>总计</span><b>{{ item.total_ips }}</b></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="subnet-pagination">
+              <el-pagination
+                v-model:current-page="adminSubnetPage"
+                v-model:page-size="adminSubnetPageSize"
+                :total="adminSubnetTotal"
+                :page-sizes="[6, 9, 12, 18]"
+                layout="total, sizes, prev, pager, next"
+                background
+                small
+                @size-change="onAdminSubnetPageSizeChange"
+              />
+            </div>
+          </template>
         </el-card>
       </el-col>
       <el-col :span="10">
@@ -542,11 +687,29 @@ const stats = reactive({
   zdns: { device_count: 0, record_count: 0, domain_map_count: 0, ipv4_count: 0, ipv6_count: 0, internal_count: 0, external_count: 0, record_types: [] },
   qax: { device_count: 0, server_count: 0, os_distribution: [] },
   asset: { 域名总数: 0, zdns域名: 0, f5域名: 0, 公网服务: 0, 内网服务: 0 },
+  qax_alert_count: 0, qax_alert_unhandled: 0, vm_unbacked_count: 0, vm_no_qax_count: 0,
   scan_by_source: [],
   last_scan_total: 0, last_scan_success: 0, last_scan_failed: 0,
 })
-const personal = reactive({ my_vms: 0, my_domains: 0, my_systems: 0, my_subnets: 0, subnet_utilization: [] })
-const personalBarRef = ref(null)
+const personal = reactive({
+  my_vms: 0, my_domains: 0, my_systems: 0, my_subnets: 0,
+  my_qax_alerts: 0, my_qax_alerts_unhandled: 0, my_vm_unbacked: 0, my_vm_no_qax: 0,
+  subnet_utilization: [],
+})
+const subnetUtilPage = ref(1)
+const subnetUtilPageSize = ref(8)
+const subnetUtilTotal = computed(() => (personal.subnet_utilization || []).length)
+const pagedSubnetUtil = computed(() => {
+  const list = personal.subnet_utilization || []
+  const size = Math.max(1, Number(subnetUtilPageSize.value) || 8)
+  const maxPage = Math.max(1, Math.ceil(list.length / size))
+  const page = Math.min(Math.max(1, Number(subnetUtilPage.value) || 1), maxPage)
+  const start = (page - 1) * size
+  return list.slice(start, start + size)
+})
+function onSubnetPageSizeChange() {
+  subnetUtilPage.value = 1
+}
 const vmPowerRef = ref(null), vmNetRef = ref(null), vmExtraRef = ref(null)
 const domainRtypeRef = ref(null), domainStatusRef = ref(null), sysFillRef = ref(null)
 let personalCharts = []
@@ -556,6 +719,28 @@ const personalOccupiedTotal = ref(0), personalOccupiedPage = ref(1)
 let personalOccupiedSubnetId = null
 
 const subnets = ref([])
+const adminSubnetPage = ref(1)
+const adminSubnetPageSize = ref(6)
+const adminSubnetTotal = computed(() => (subnets.value || []).length)
+const pagedAdminSubnets = computed(() => {
+  const list = subnets.value || []
+  const size = Math.max(1, Number(adminSubnetPageSize.value) || 6)
+  const maxPage = Math.max(1, Math.ceil(list.length / size))
+  const page = Math.min(Math.max(1, Number(adminSubnetPage.value) || 1), maxPage)
+  const start = (page - 1) * size
+  return list.slice(start, start + size)
+})
+function onAdminSubnetPageSizeChange() {
+  adminSubnetPage.value = 1
+}
+function openAdminOccupied(item) {
+  if (!item) return
+  occupiedSubnetId.value = item.subnet_id
+  occupiedPage.value = 1
+  occupiedSearch.value = ''
+  fetchOccupiedIps(item.subnet_id)
+  occupiedDialogVisible.value = true
+}
 const selectedSubnetId = ref(null)
 const availableIps = ref([])
 const loadingIps = ref(false)
@@ -566,7 +751,6 @@ const vmDonutRef = ref(null)
 const dnsPieRef = ref(null)
 const f5DonutRef = ref(null)
 const scanBarRef = ref(null)
-const subnetBarRef = ref(null)
 const vcResourceRef = ref(null)
 const qaxOSRef = ref(null)
 const vcOSRef = ref(null)
@@ -683,11 +867,14 @@ async function fetchVMs() {
 }
 
 // ── 图表实例 ──
-let vmDonutChart, dnsPieChart, f5DonutChart, scanBarChart, subnetBarChart, vcResourceChart, personalBarChart
+let vmDonutChart, dnsPieChart, f5DonutChart, scanBarChart, vcResourceChart
 let qaxOSChart, vcOSChart, vcCpuChart, vcMemChart, esxiCpuChart, dsStorageChart
 
 function go(path) {
   router.push(path)
+}
+function goVMFilter(filter) {
+  router.push({ path: '/task-overview/vms', query: filter ? { filter } : {} })
 }
 
 // ── 数据获取 ──
@@ -704,8 +891,7 @@ async function fetchUtilization() {
   try {
     const { data } = await api.get('/dashboard/subnet-utilization')
     subnets.value = data
-    await nextTick()
-    renderSubnetBar()
+    adminSubnetPage.value = 1
   } catch { /* handled */ }
 }
 
@@ -746,8 +932,8 @@ async function fetchPersonal() {
   try {
     const { data } = await api.get('/dashboard/personal')
     Object.assign(personal, data)
+    subnetUtilPage.value = 1
     nextTick(() => {
-      renderPersonalBar()
       renderPieChart(vmPowerRef, data.vm_power, 'VM 开关机')
       renderPieChart(vmNetRef, data.vm_network, 'VM 网络')
       renderBackupQaxChart(vmExtraRef, data.vm_backup, data.vm_qax)
@@ -757,42 +943,27 @@ async function fetchPersonal() {
     })
   } catch {}
 }
-function renderPersonalBar() {
-  const el = personalBarRef.value; if (!el) return
-  const data = personal.subnet_utilization; if (!data.length) return
-  if (!personalBarChart) personalBarChart = echarts.init(el)
-  personalBarChart.off('click')
-  personalBarChart.on('click', (params) => {
-    if (params.componentType === 'series') {
-      const item = data[params.dataIndex]
-      if (item) {
-        personalOccupiedSubnetId = item.subnet_id
-        personalOccupiedCidr.value = item.subnet_cidr
-        personalOccupiedPage.value = 1
-        fetchPersonalOccupiedIps()
-        personalOccupiedVisible.value = true
-      }
-    }
-  })
-  const names = data.map(d => (d.name||d.subnet_cidr||'')+'\n'+d.subnet_cidr)
-  const used = data.map(d => d.used_ips)
-  const free = data.map(d => d.free_ips)
-  personalBarChart.setOption({
-    tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' },
-      formatter: function(params) {
-        const el = data[params[0].dataIndex]
-        return '<b>'+el.name+'</b> ('+el.subnet_cidr+')<br/>已用: <b style=\"color:#ef4444\">'+el.used_ips+'</b> | 可用: <b style=\"color:#10b981\">'+el.free_ips+'</b> | 总计: '+el.total_ips+'<br/>利用率: '+el.utilization_pct+'%<br/><span style=\"color:#94a3b8;font-size:11px\">点击查看已占用 IP</span>'
-      }
-    },
-    legend: { data: ['已用','可用'], itemWidth: 12, itemHeight: 12, itemGap: 20, textStyle: { color: '#64748b', fontSize: 13 }, bottom: 0 },
-    grid: { left: '3%', right: '4%', top: '3%', bottom: '12%', containLabel: true },
-    xAxis: { type: 'category', data: names, axisLabel: { interval: 0, rotate: 30, fontSize: 11, color: '#64748b' }, axisTick: { show: false }, axisLine: { lineStyle: { color: '#e2e8f0' } } },
-    yAxis: { type: 'value', name: 'IP 数量', nameTextStyle: { color: '#94a3b8', fontSize: 12 }, axisLabel: { color: '#94a3b8' }, splitLine: { lineStyle: { color: '#f1f5f9', type: 'dashed' } } },
-    series: [
-      { name: '已用', type: 'bar', stack: 'total', data: used, barWidth: 28, itemStyle: { color: new echarts.graphic.LinearGradient(0,0,0,1,[{offset:0,color:'#f87171'},{offset:1,color:'#ef4444'}]) } },
-      { name: '可用', type: 'bar', stack: 'total', data: free, barWidth: 28, itemStyle: { borderRadius: [6,6,0,0], color: new echarts.graphic.LinearGradient(0,0,0,1,[{offset:0,color:'#34d399'},{offset:1,color:'#10b981'}]) } },
-    ]
-  }, { notMerge: true })
+function ringColor(pct) {
+  const v = Number(pct) || 0
+  if (v >= 90) return '#dc2626'
+  if (v >= 75) return '#f59e0b'
+  if (v >= 50) return '#0f766e'
+  return '#14b8a6'
+}
+function ringStyle(item) {
+  const pct = Math.max(0, Math.min(100, Number(item?.utilization_pct) || 0))
+  const color = ringColor(pct)
+  return {
+    background: `conic-gradient(${color} 0% ${pct}%, #e8edf3 ${pct}% 100%)`,
+  }
+}
+function openPersonalOccupied(item) {
+  if (!item) return
+  personalOccupiedSubnetId = item.subnet_id
+  personalOccupiedCidr.value = item.subnet_cidr
+  personalOccupiedPage.value = 1
+  fetchPersonalOccupiedIps()
+  personalOccupiedVisible.value = true
 }
 const pieColorMap = { '开机': '#10b981', '关机': '#ef4444', '挂起': '#f59e0b', '已备份': '#3b82f6', '未备份': '#94a3b8', '已安装': '#8b5cf6', '未安装': '#94a3b8', '手动': '#6366f1', '自动': '#10b981', '注销': '#ef4444', '申请注销': '#f97316', '未分组': '#94a3b8', A: '#3b82f6', AAAA: '#10b981', CNAME: '#f59e0b' }
 function renderPieChart(elRef, data, title) {
@@ -954,49 +1125,6 @@ function renderScanBar() {
   }, { notMerge: true })
 }
 
-function renderSubnetBar() {
-  if (!subnetBarRef.value || subnets.value.length === 0) return
-  if (!subnetBarChart) {
-    subnetBarChart = echarts.init(subnetBarRef.value)
-  }
-  subnetBarChart.off('click')
-  subnetBarChart.on('click', (params) => {
-    if (params.componentType === 'series') {
-      const item = subnets.value[params.dataIndex]
-      if (item) {
-        occupiedSubnetId.value = item.subnet_id
-        occupiedPage.value = 1
-        occupiedSearch.value = ''
-        fetchOccupiedIps(item.subnet_id)
-        occupiedDialogVisible.value = true
-      }
-    }
-  })
-
-  const data = subnets.value
-  const names = data.map(d => d.name + '\n' + d.subnet_cidr)
-  const used = data.map(d => d.used_ips)
-  const free = data.map(d => d.free_ips)
-
-  subnetBarChart.setOption({
-    tooltip: {
-      trigger: 'axis', axisPointer: { type: 'shadow' },
-      formatter: function (params) {
-        const el = data[params[0].dataIndex]
-        return `<b>${el.name}</b> (${el.subnet_cidr})<br/>已用: <b style="color:#ef4444">${el.used_ips}</b> | 可用: <b style="color:#10b981">${el.free_ips}</b> | 总计: ${el.total_ips}<br/>利用率: ${el.utilization_pct}%<br/><span style="color:#94a3b8;font-size:11px">点击查看已占用 IP</span>`
-      }
-    },
-    legend: { data: ['已用', '可用'], itemWidth: 12, itemHeight: 12, itemGap: 20, textStyle: { color: '#64748b', fontSize: 13 }, bottom: 0 },
-    grid: { left: '3%', right: '4%', top: '3%', bottom: '12%', containLabel: true },
-    xAxis: { type: 'category', data: names, axisLabel: { interval: 0, rotate: 30, fontSize: 11, color: '#64748b' }, axisTick: { show: false }, axisLine: { lineStyle: { color: '#e2e8f0' } } },
-    yAxis: { type: 'value', name: 'IP 数量', nameTextStyle: { color: '#94a3b8', fontSize: 12 }, axisLabel: { color: '#94a3b8' }, splitLine: { lineStyle: { color: '#f1f5f9', type: 'dashed' } } },
-    series: [
-      { name: '已用', type: 'bar', stack: 'total', data: used, barWidth: 28, itemStyle: { color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [{ offset: 0, color: '#f87171' }, { offset: 1, color: '#ef4444' }]) } },
-      { name: '可用', type: 'bar', stack: 'total', data: free, barWidth: 28, itemStyle: { borderRadius: [6, 6, 0, 0], color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [{ offset: 0, color: '#34d399' }, { offset: 1, color: '#10b981' }]) } },
-    ],
-  }, { notMerge: true })
-}
-
 function renderVcResource() {
   if (vcenterResourceEmpty.value || !vcResourceRef.value) return
   if (!vcResourceChart) vcResourceChart = echarts.init(vcResourceRef.value)
@@ -1149,8 +1277,6 @@ function disposeCharts() {
   dnsPieChart?.dispose()
   f5DonutChart?.dispose()
   scanBarChart?.dispose()
-  subnetBarChart?.dispose()
-  personalBarChart?.dispose()
   vcResourceChart?.dispose()
   qaxOSChart?.dispose()
   vcOSChart?.dispose()
@@ -1234,4 +1360,136 @@ onBeforeUnmount(() => {
 /* ── 资产卡片补充样式 ── */
 .stat-detail { font-size: 11px; color: var(--color-text-muted); margin-top: 2px; }
 .no-hover:hover { transform: none; box-shadow: none; }
+
+/* ── 精简风险指标 ── */
+.metric-row { margin-top: 12px; }
+.metric-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-card);
+  cursor: pointer;
+  transition: transform .18s, box-shadow .18s, border-color .18s;
+  min-height: 56px;
+}
+.metric-card:hover { transform: translateY(-1px); box-shadow: 0 5px 14px rgba(15, 23, 42, .06); border-color: var(--color-primary); }
+.metric-icon {
+  width: 32px; height: 32px; border-radius: 9px; flex-shrink: 0;
+  display: flex; align-items: center; justify-content: center;
+}
+.metric-danger .metric-icon { background: rgba(239, 68, 68, .12); color: #ef4444; }
+.metric-warning .metric-icon { background: rgba(245, 158, 11, .14); color: #d97706; }
+.metric-purple .metric-icon { background: rgba(139, 92, 246, .12); color: #7c3aed; }
+.metric-main { min-width: 0; flex: 1; }
+.metric-line { display: flex; align-items: baseline; gap: 4px; line-height: 1.15; }
+.metric-value { font-size: 20px; font-weight: 800; color: var(--color-text); letter-spacing: -.3px; }
+.metric-unit { font-size: 11px; color: var(--color-text-muted); }
+.metric-label {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  font-size: 12px; color: var(--color-text-secondary); margin-top: 2px;
+}
+.metric-chip {
+  font-size: 10px; line-height: 16px; padding: 0 6px; border-radius: 8px;
+}
+.chip-danger { background: rgba(239, 68, 68, .12); color: #dc2626; }
+
+/* ── 地址段 IP 利用率圆环卡片 ── */
+.subnet-util-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.subnet-util-total { font-size: 12px; color: var(--color-text-muted); font-weight: 400; }
+.subnet-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 14px;
+}
+.subnet-card {
+  cursor: pointer;
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  padding: 14px 16px 10px;
+  background: var(--color-bg-card);
+  transition: transform .2s, box-shadow .2s, border-color .2s;
+  min-width: 0;
+}
+.subnet-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--color-primary);
+  box-shadow: 0 8px 22px rgba(15, 118, 110, .10);
+}
+.subnet-title-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+.subnet-name {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--color-text);
+  line-height: 1.4;
+  word-break: break-all;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.subnet-cidr {
+  flex-shrink: 0;
+  font-size: 12px;
+  font-family: 'Cascadia Code', 'Fira Code', 'Consolas', monospace;
+  color: var(--color-primary);
+  background: rgba(15, 118, 110, .08);
+  border: 1px solid rgba(15, 118, 110, .16);
+  border-radius: 6px;
+  padding: 2px 7px;
+  white-space: nowrap;
+  margin-top: 1px;
+}
+.subnet-card-body { display: flex; align-items: center; gap: 18px; }
+.subnet-ring {
+  width: 108px;
+  height: 108px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: transform .2s;
+}
+.subnet-card:hover .subnet-ring { transform: scale(1.03); }
+.subnet-ring-hole {
+  width: 80px;
+  height: 80px;
+  border-radius: 50%;
+  background: var(--color-bg-card);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, .04);
+}
+.ring-pct { font-size: 20px; font-weight: 800; line-height: 1.1; letter-spacing: -.5px; }
+.ring-label { font-size: 11px; color: var(--color-text-muted); margin-top: 2px; }
+.subnet-stats { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.subnet-stat {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  background: var(--color-bg);
+  border-radius: 7px;
+  padding: 6px 10px;
+}
+.subnet-stat b { font-size: 14px; font-weight: 700; color: var(--color-text); }
+.subnet-stat b.c-used { color: #ef4444; }
+.subnet-stat b.c-free { color: #10b981; }
+.subnet-click-tip { font-size: 11px; color: var(--color-text-muted); text-align: right; margin-top: 8px; }
+.subnet-pagination { display: flex; justify-content: flex-end; margin-top: 16px; }
+@media (max-width: 700px) {
+  .subnet-grid { grid-template-columns: 1fr; }
+  .subnet-card-body { gap: 14px; }
+  .subnet-ring { width: 96px; height: 96px; }
+  .subnet-ring-hole { width: 70px; height: 70px; }
+  .ring-pct { font-size: 18px; }
+  .subnet-pagination { justify-content: center; }
+}
 </style>

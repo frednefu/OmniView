@@ -1,7 +1,7 @@
 """信息资产管理 — 部门资产查询、未关联资产、搜索。"""
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
-from sqlalchemy import text, bindparam, or_
+from sqlalchemy import text, bindparam, or_, and_
 
 from app.database import get_db
 from app.api.deps import get_current_user, require_admin, require_admin_or_dept
@@ -687,96 +687,344 @@ def get_asset_tree(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    # VM 按部门统计（从 asset_inventory）
-    vm_counts = {}
-    dept_ips = {}
+    """资产总览部门树：V/D/S 统计与点击部门节点后的列表接口保持同一范围与归属口径。"""
+    from collections import defaultdict
+    from app.models.info_system import InfoSystem
+
+    scope = get_data_scope(db, current_user, "assets") or "self"
+    visible = _get_visible_dept_ids(db, current_user)
+    visible_set = set(visible) if visible is not None else None
+    uid = current_user.id
+    gh_me = str(current_user.gh or current_user.id)
+
+    depts = db.execute(text("SELECT id, dwmc, dwjc, dwbm, lsdwh, pxh FROM departments")).fetchall()
+    dept_ids = {d.id for d in depts}
+    dept_by_code = {d.dwbm: d for d in depts if d.dwbm}
+    parent_map = {}
+    for d in depts:
+        if d.lsdwh and d.lsdwh in dept_by_code:
+            parent_map[d.id] = dept_by_code[d.lsdwh].id
+    chain_cache: dict[int, list[int]] = {}
+
+    def dept_chain(did):
+        if did in chain_cache:
+            return chain_cache[did]
+        res, seen, cur = [], set(), did
+        while cur is not None and cur not in seen:
+            seen.add(cur)
+            res.append(cur)
+            cur = parent_map.get(cur)
+        chain_cache[did] = res
+        return res
+
+    def add_dept_nodes(nodes: set, did):
+        if did is not None and did in dept_ids:
+            nodes.update(dept_chain(did))
+
+    def lca_dept(a, b):
+        if a is None or b is None or a not in dept_ids or b not in dept_ids:
+            return None
+        sa = set(dept_chain(a))
+        for x in dept_chain(b):
+            if x in sa:
+                return x
+        return None
+
+    # 用户 → 部门 / 工号 → 部门映射
+    users = db.query(User.id, User.gh, User.department_id).all()
+    uid_dept = {u.id: u.department_id for u in users}
+    gh_depts = defaultdict(set)
+    for u in users:
+        if u.gh:
+            gh_depts[str(u.gh)].add(u.department_id)
+
+    # ═══════════ 虚拟机统计（对齐 get_dept_vms） ═══════════
+    vm_node_counts = defaultdict(int)
+    unlinked_vms = 0
+    linked_vm_names = set()
+    if scope == "self":
+        linked_vm_names = {
+            r[0] for r in db.execute(text(
+                "SELECT l.asset_key FROM system_asset_links l "
+                "JOIN info_systems s ON s.id = l.info_system_id "
+                "WHERE l.asset_type='vm' AND s.manager_gh = :gh"
+            ), {"gh": gh_me}).fetchall() if r[0]
+        }
     vm_rows = db.execute(text(
-        "SELECT a.department_id, v.ip_address FROM asset_inventory a "
-        "JOIN vm_inventory v ON a.vm_name = v.vm_name "
-        "WHERE a.department_id IS NOT NULL AND a.claim_status != 'unlinked'"
+        "SELECT v.vm_name, v.ip_address, v.department_id AS vdept, v.claim_status AS vclaim, "
+        "a.id AS aid, a.department_id AS adept, a.claim_status AS aclaim, "
+        "a.owner_user_id AS owner_id, u.department_id AS udept "
+        "FROM vm_inventory v "
+        "LEFT JOIN asset_inventory a ON v.vm_name = a.vm_name "
+        "LEFT JOIN users u ON a.owner_user_id = u.id"
     )).fetchall()
     for r in vm_rows:
-        vm_counts[r.department_id] = vm_counts.get(r.department_id, 0) + 1
-        if r.department_id not in dept_ips:
-            dept_ips[r.department_id] = set()
-        for ip in (r.ip_address or "").split(","):
-            ip = ip.strip()
-            if ip:
-                dept_ips[r.department_id].add(ip)
+        unlinked = (r.aid is None) or ((r.aclaim or "") == "unlinked")
+        if scope == "all":
+            nodes = set()
+            add_dept_nodes(nodes, r.adept)
+            for n in nodes:
+                vm_node_counts[n] += 1
+            if unlinked:
+                unlinked_vms += 1
+            continue
+        if scope == "self":
+            eligible = (r.owner_id == uid) or (r.owner_id is None) or (r.vm_name in linked_vm_names)
+            if not eligible:
+                continue
+            nodes = set()
+            if r.adept in visible_set:
+                add_dept_nodes(nodes, r.adept)
+            elif r.adept and (r.udept in visible_set):
+                add_dept_nodes(nodes, lca_dept(r.adept, r.udept))
+            for n in nodes:
+                vm_node_counts[n] += 1
+            if unlinked and (
+                (r.adept in visible_set) or (r.udept in visible_set)
+                or (r.adept is None and r.udept is None)
+            ):
+                unlinked_vms += 1
+            continue
+        # 本部门 / 本单位
+        nodes = set()
+        if r.adept in visible_set:
+            add_dept_nodes(nodes, r.adept)
+        if r.udept in visible_set:
+            add_dept_nodes(nodes, r.udept)
+        for n in nodes:
+            vm_node_counts[n] += 1
+        if unlinked and (
+            (r.adept in visible_set) or (r.udept in visible_set)
+            or (r.adept is None and r.udept is None)
+        ):
+            unlinked_vms += 1
 
-    # 按部门统计域名（仅 ZDNS，排除 in-addr.arpa）
-    domain_counts = {}
-    all_domain_ips = {}
-    zdns_rows = db.execute(text("SELECT DISTINCT domain_name, ip_address FROM zdns_domain_map")).fetchall()
-    for r in zdns_rows:
+    # ═══════════ 信息系统统计（对齐 get_dept_systems） ═══════════
+    sys_node_counts = defaultdict(int)
+    unlinked_systems = 0
+    sys_rows = db.query(
+        InfoSystem.id, InfoSystem.dept_id, InfoSystem.manager_gh,
+        InfoSystem.created_by, InfoSystem.claimed_by,
+    ).all()
+    for s in sys_rows:
+        mgr = str(s.manager_gh or "").strip()
+        attr = set()
+        if s.dept_id and s.dept_id in dept_ids:
+            attr.add(s.dept_id)
+        if mgr:
+            attr.update(d for d in gh_depts.get(mgr, set()) if d in dept_ids)
+        else:
+            for u in (s.created_by, s.claimed_by):
+                d = uid_dept.get(u)
+                if d in dept_ids:
+                    attr.add(d)
+        eligible_self = (mgr == gh_me) or (not mgr) or (s.created_by == uid) or (s.claimed_by == uid)
+        if s.dept_id is None or s.dept_id == 0:
+            if scope != "self" or eligible_self:
+                unlinked_systems += 1
+        if scope == "self" and not eligible_self:
+            continue
+        nodes = set()
+        for d in attr:
+            if scope == "all" or d in visible_set:
+                add_dept_nodes(nodes, d)
+        for n in nodes:
+            sys_node_counts[n] += 1
+
+    # ═══════════ 域名统计（对齐 get_dept_domains） ═══════════
+    domain_node_counts = defaultdict(int)
+    domain_nodes = defaultdict(set)
+    unlinked_domains = 0
+
+    # 自建系统的域名集合（仅 scope=self 的最终过滤使用）
+    my_domain_names = set()
+    if scope == "self":
+        for _sys in db.query(InfoSystem.domain).filter(InfoSystem.manager_gh == gh_me).all():
+            for _tok in (_sys.domain or "").replace(";", ",").replace("，", ",").replace(" ", ",").split(","):
+                _d = _tok.strip().lower()
+                for _p in ("https://", "http://"):
+                    if _d.startswith(_p):
+                        _d = _d[len(_p):]
+                _d = _d.split("/")[0].split(":")[0]
+                if _d:
+                    my_domain_names.add(_d)
+        for (key,) in db.execute(text(
+            "SELECT l.asset_key FROM system_asset_links l "
+            "JOIN info_systems s ON s.id = l.info_system_id "
+            "WHERE l.asset_type='domain' AND s.manager_gh = :gh"
+        ), {"gh": gh_me}).fetchall():
+            if key:
+                my_domain_names.add(str(key).strip().lower())
+
+    di_rows = db.execute(text(
+        "SELECT domain_name, ip_address, owner_user_id, department_id FROM domain_inventory"
+    )).fetchall()
+    di_by_lname = {}
+    for r in di_rows:
         name = (r.domain_name or "").strip()
         if _should_skip_domain(name):
             continue
-        ip = (r.ip_address or "").strip()
-        if ip:
-            all_domain_ips[name.lower()] = ip
+        di_by_lname[name.lower()] = r
+    di_names = set(di_by_lname.keys())
 
-    for name, ip in all_domain_ips.items():
-        for did, ips in dept_ips.items():
-            if ip in ips:
-                domain_counts[did] = domain_counts.get(did, 0) + 1
-                break
+    def domain_visible_for_self(lname: str, di) -> bool:
+        if scope != "self":
+            return True
+        if di.owner_user_id is None or di.owner_user_id == uid:
+            return True
+        return lname in my_domain_names
 
-    # 部门列表
-    depts = db.execute(text("SELECT id, dwmc, dwjc, dwbm, lsdwh, pxh FROM departments")).fetchall()
-    dept_by_code = {d.dwbm: d for d in depts}
-
-    # 未关联统计
-    from app.models.info_system import InfoSystem
-    unlinked_vms = db.execute(text(
-        "SELECT COUNT(*) FROM vm_inventory v LEFT JOIN asset_inventory a ON v.vm_name = a.vm_name "
-        "WHERE a.id IS NULL OR a.claim_status = 'unlinked'"
-    )).scalar() or 0
-    linked_ips = set()
-    for ips in dept_ips.values():
-        linked_ips.update(ips)
-    unlinked_domains = len(_collect_domains(db, linked_ips))
-    unlinked_systems = db.query(InfoSystem).filter(
-        (InfoSystem.dept_id == None) | (InfoSystem.dept_id == 0)
-    ).count()
-
-    # InfoSystem 按部门统计
-    sys_counts = {}
-    sys_rows = db.execute(text(
-        "SELECT dept_id, COUNT(*) as c FROM info_systems WHERE dept_id IS NOT NULL AND dept_id > 0 GROUP BY dept_id"
+    # 域名-虚拟机路径：VM 的资产部门 / 负责人部门 / vm_inventory 部门任意一个在 effective_depts
+    vm_rows_dom = db.execute(text(
+        "SELECT v.vm_name, v.ip_address, v.department_id AS vdept, "
+        "a.department_id AS adept, u.department_id AS udept, v.claim_status AS vclaim "
+        "FROM vm_inventory v "
+        "LEFT JOIN asset_inventory a ON v.vm_name = a.vm_name "
+        "LEFT JOIN users u ON a.owner_user_id = u.id"
     )).fetchall()
-    for r in sys_rows:
-        sys_counts[r.dept_id] = r.c
+    vm_ip_attr = defaultdict(set)
+    linked_ips = set()
+    for r in vm_rows_dom:
+        raw = {r.vdept, r.adept, r.udept}
+        raw.discard(None)
+        raw = {d for d in raw if d in dept_ids}
+        if visible_set is not None:
+            raw = raw & visible_set
+        if raw:
+            for ip in (r.ip_address or "").split(","):
+                ip = ip.strip()
+                if ip:
+                    vm_ip_attr[ip].update(raw)
+        # 未关联域名逻辑使用 vm_inventory.department_id / claim_status
+        if visible_set is None:
+            if r.vdept is not None and (r.vclaim or "") != "unlinked":
+                for ip in (r.ip_address or "").split(","):
+                    if ip.strip():
+                        linked_ips.add(ip.strip())
+        elif r.vdept in visible_set and (r.vclaim or "") != "unlinked":
+            for ip in (r.ip_address or "").split(","):
+                if ip.strip():
+                    linked_ips.add(ip.strip())
 
-    # 构建树
-    children_by_parent = {}
+    # 物理表域名路径（B2）+ VM IP 关联路径（A）
+    for lname, di in di_by_lname.items():
+        if not domain_visible_for_self(lname, di):
+            continue
+        nodes = domain_nodes[lname]
+        ip = (di.ip_address or "").strip()
+        if ip and ip in vm_ip_attr:
+            for d in vm_ip_attr[ip]:
+                add_dept_nodes(nodes, d)
+        raw = set()
+        if di.department_id in dept_ids:
+            raw.add(di.department_id)
+        od = uid_dept.get(di.owner_user_id)
+        if od in dept_ids:
+            raw.add(od)
+        if visible_set is not None:
+            raw = raw & visible_set
+        for d in raw:
+            add_dept_nodes(nodes, d)
+
+    # 信息系统域名路径（B3）：需系统在范围内，且系统部门位于所选节点子树（或系统无部门）
+    for s in db.query(
+        InfoSystem.dept_id, InfoSystem.domain, InfoSystem.manager_gh,
+        InfoSystem.created_by, InfoSystem.claimed_by,
+    ).filter(InfoSystem.domain.isnot(None), InfoSystem.domain != "").all():
+        sd = s.dept_id if (s.dept_id and s.dept_id in dept_ids) else None
+        if s.dept_id and not sd:
+            continue
+        # 信息系统归属规则：已指定管理员按管理员所属部门；管理员为空才按创建人/认领人归属
+        sys_attrs = set()
+        if sd:
+            sys_attrs.add(sd)
+        mgr = str(s.manager_gh or "").strip()
+        if mgr:
+            sys_attrs.update(d for d in gh_depts.get(mgr, set()) if d in dept_ids)
+        else:
+            for u in (s.created_by, s.claimed_by):
+                d = uid_dept.get(u)
+                if d in dept_ids:
+                    sys_attrs.add(d)
+        if visible_set is not None:
+            sys_attrs = sys_attrs & visible_set
+        if not sys_attrs:
+            continue
+        for tok in [x.strip() for x in (s.domain or "").split(",") if x.strip()]:
+            x = tok.lower()
+            for pfx in ("https://", "http://"):
+                if x.startswith(pfx):
+                    x = x[len(pfx):]
+            x = x.split("/")[0].split(":")[0]
+            if not x or x not in di_names:
+                continue
+            di = di_by_lname[x]
+            if not domain_visible_for_self(x, di):
+                continue
+            nodes = domain_nodes[x]
+            for od in sys_attrs:
+                if sd:
+                    lnode = lca_dept(sd, od)
+                    if lnode:
+                        add_dept_nodes(nodes, lnode)
+                else:
+                    add_dept_nodes(nodes, od)
+
+    for lname, nodes in domain_nodes.items():
+        for n in nodes:
+            domain_node_counts[n] += 1
+
+    # 未关联域名（对齐 get_dept_domains dept_id=0）
+    unlinked_domain_set = set()
+    for lname, di in di_by_lname.items():
+        if (not di.owner_user_id) and (not di.department_id):
+            if (di.ip_address or "").strip() not in linked_ips:
+                unlinked_domain_set.add(lname)
+    # 补充无管理员信息系统的域名（仅当域名在物理表中且无归属）
+    for s in db.query(InfoSystem.domain, InfoSystem.manager_name).filter(
+        InfoSystem.domain.isnot(None), InfoSystem.domain != "",
+    ).all():
+        if s.manager_name and s.manager_name.strip():
+            continue
+        for tok in (s.domain or "").split(","):
+            x = tok.strip().lower()
+            for pfx in ("https://", "http://"):
+                if x.startswith(pfx):
+                    x = x[len(pfx):]
+            x = x.split("/")[0].split(":")[0]
+            if not x:
+                continue
+            zdns = di_by_lname.get(x)
+            if not zdns:
+                continue
+            if zdns.owner_user_id or zdns.department_id:
+                continue
+            unlinked_domain_set.add(x)
+    unlinked_domains = len(unlinked_domain_set)
+
+    # ═══════════ 构建部门树（节点计数已包含子树，不再重复累加） ═══════════
+    children_by_parent = defaultdict(list)
     for d in depts:
         key = d.lsdwh if d.lsdwh else "__root__"
-        if key not in children_by_parent:
-            children_by_parent[key] = []
         children_by_parent[key].append(d)
 
     def make_node(d):
-        vc = vm_counts.get(d.id, 0)
-        dc = domain_counts.get(d.id, 0)
-        sc = sys_counts.get(d.id, 0)
+        vc = vm_node_counts.get(d.id, 0)
+        dc = domain_node_counts.get(d.id, 0)
+        sc = sys_node_counts.get(d.id, 0)
         kids = [make_node(c) for c in children_by_parent.get(d.dwbm, [])]
-        tv = vc + sum(k["vm_count"] for k in kids)
-        td = dc + sum(k["domain_count"] for k in kids)
-        ts = sc + sum(k["system_count"] for k in kids)
         return {"id": d.id, "label": d.dwjc or d.dwmc or d.dwbm, "full_name": d.dwmc,
-                "vm_count": tv, "domain_count": td, "system_count": ts,
-                "count": tv + td + ts, "children": kids}
+                "vm_count": vc, "domain_count": dc, "system_count": sc,
+                "count": vc + dc + sc, "children": kids}
 
     roots = [make_node(d) for d in children_by_parent.get("__root__", [])]
     roots.sort(key=lambda n: n["label"])
     roots.append({"id": -1, "label": "未关联资产",
                   "vm_count": unlinked_vms, "domain_count": unlinked_domains, "system_count": unlinked_systems,
                   "count": unlinked_vms + unlinked_domains + unlinked_systems, "children": []})
+
     # 非管理员只显示本处级单位子树（含祖先节点）
-    visible = _get_visible_dept_ids(db, current_user)
     if visible is not None:
-        # 扩展 visible 包含所有祖先节点
         extended = set(visible)
         for did in list(visible):
             d = next((x for x in depts if x.id == did), None)
@@ -784,6 +1032,7 @@ def get_asset_tree(
                 parent = dept_by_code[d.lsdwh]
                 extended.add(parent.id)
                 d = parent
+
         def filter_tree(nodes):
             result = []
             for n in nodes:
@@ -1344,6 +1593,7 @@ def get_dept_domains(
 
         # 按数据范围 + 所选组织节点交集过滤域名归属（部门内用户认领/信息系统/虚拟机关联）
         from app.models.info_system import InfoSystem as _IS2
+        from app.models.domain_inventory import DomainInventory
         allowed_names = set()
         for d in all_domains:
             if (d.get("ip_address") or "").strip() in vm_ips:
@@ -1354,11 +1604,16 @@ def get_dept_domains(
             if (r.department_id in effective_depts) or (_u_dept.get(r.owner_user_id) in effective_depts):
                 allowed_names.add((r.domain_name or "").lower())
         for sr in db.query(_IS2).all():
+            _mgr = str(sr.manager_gh or "").strip()
             in_scope = (
-                sr.dept_id in effective_depts
-                or _gh_dept.get(str(sr.manager_gh or "")) in effective_depts
-                or _u_dept.get(sr.created_by) in effective_depts
-                or _u_dept.get(sr.claimed_by) in effective_depts
+                (sr.dept_id in effective_depts)
+                or (bool(_mgr) and (_gh_dept.get(_mgr) in effective_depts))
+                or (
+                    not _mgr and (
+                        _u_dept.get(sr.created_by) in effective_depts
+                        or _u_dept.get(sr.claimed_by) in effective_depts
+                    )
+                )
             )
             if not in_scope:
                 continue
@@ -1456,8 +1711,11 @@ def get_dept_systems(
                 if ghs:
                     conds.append(InfoSystem.manager_gh.in_(ghs))
                 if uids:
-                    conds.append(InfoSystem.created_by.in_(uids))
-                    conds.append(InfoSystem.claimed_by.in_(uids))
+                    # 已指定管理员按管理员部门归属；管理员为空才按创建人/认领人归属
+                    conds.append(and_(
+                        or_(InfoSystem.manager_gh.is_(None), InfoSystem.manager_gh == ""),
+                        or_(InfoSystem.created_by.in_(uids), InfoSystem.claimed_by.in_(uids)),
+                    ))
                 q = q.filter(or_(*conds))
         if scope == "self":
             q = q.filter(or_(

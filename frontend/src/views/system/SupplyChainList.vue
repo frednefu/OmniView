@@ -3,22 +3,23 @@
     <div class="page-header">
       <h2>供应链信息维护</h2>
       <div class="header-actions">
-        <template v-if="authStore.can('supply_chain','edit')">
-          <el-button @click="triggerImport">导入Excel</el-button>
-          <input ref="fileInput" type="file" accept=".xlsx" style="display:none" @change="onFileChange" />
-          <el-button type="primary" @click="handleExport">导出Excel</el-button>
-        </template>
-        <el-button type="success" @click="openCreate">添加单位</el-button>
+        <el-button v-if="authStore.can('supply_chain','edit')" @click="triggerImport">导入Excel</el-button>
+        <input ref="fileInput" type="file" accept=".xlsx" style="display:none" @change="onFileChange" />
+        <el-button v-if="authStore.can('supply_chain','view')" type="primary" @click="handleExport">导出Excel</el-button>
+        <el-button v-if="authStore.can('supply_chain','edit')" type="success" @click="openCreate">添加单位</el-button>
       </div>
     </div>
+    <div v-if="!authStore.isAdmin" class="mask-hint">
+      提示：本人添加、认领或关联本人管理信息系统的单位可查看全部信息；其他单位仅展示单位名称、关联系统数量、数据添加者、维护时间。
+    </div>
     <div class="filter-bar">
-      <el-input v-model="search" placeholder="搜索单位名称/数据添加者/认领人" clearable style="width:300px" @keyup.enter="fetchList" @clear="fetchList">
+      <el-input v-model="search" :placeholder="authStore.isAdmin ? '搜索单位名称/数据添加者/认领人' : '搜索单位名称/数据添加者'" clearable style="width:300px" @keyup.enter="fetchList" @clear="fetchList">
         <template #append><el-button :icon="Search" @click="fetchList" /></template>
       </el-input>
       <span style="color:#909399;font-size:13px;line-height:32px">共 {{total}} 条</span>
-      <el-button v-if="selectedIds.length>0" type="success" size="small" @click="handleBatchClaim">认领 ({{selectedIds.length}})</el-button>
-      <el-button v-if="selectedIds.length>0" type="warning" size="small" @click="handleBatchRevoke">撤销认领 ({{selectedIds.length}})</el-button>
-      <el-button v-if="authStore.can('supply_chain','edit') && selectedIds.length>0" type="danger" @click="handleBatchDelete">批量删除 ({{selectedIds.length}})</el-button>
+      <el-button v-if="authStore.can('supply_chain','edit') && selectedIds.length>0" type="success" size="small" @click="handleBatchClaim">认领 ({{selectedIds.length}})</el-button>
+      <el-button v-if="authStore.can('supply_chain','edit') && selectedIds.length>0" type="warning" size="small" @click="handleBatchRevoke">撤销认领 ({{selectedIds.length}})</el-button>
+      <el-button v-if="authStore.can('supply_chain','delete') && selectedIds.length>0" type="danger" @click="handleBatchDelete">批量删除 ({{selectedIds.length}})</el-button>
     </div>
     <el-table ref="tableRef" :data="items" v-loading="loading" stripe size="small" @selection-change="onSelect" @row-click="onRowClick" @sort-change="onSort" :default-sort="{prop:'id',order:'descending'}">
       <el-table-column type="selection" width="40" fixed />
@@ -28,27 +29,45 @@
           <el-tag v-if="row.is_mine" type="success" size="small" style="margin-left:4px">我的</el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="关联信息系统" width="120">
+      <el-table-column label="关联系统数量" width="120">
         <template #default="{row}">
-          <el-button v-if="row.ref_count>0" link type="primary" size="small" @click="showRefs(row)">{{ row.ref_count }} 个系统</el-button>
-          <span v-else style="color:#c0c4cc">-</span>
+          <template v-if="row.masked">
+            <span v-if="row.ref_count>0">{{ row.ref_count }} 个系统</span>
+            <span v-else style="color:#c0c4cc">-</span>
+          </template>
+          <template v-else>
+            <el-button v-if="row.ref_count>0" link type="primary" size="small" @click="showRefs(row)">{{ row.ref_count }} 个系统</el-button>
+            <span v-else style="color:#c0c4cc">-</span>
+          </template>
         </template>
       </el-table-column>
-      <el-table-column prop="credit_code" label="信用代码" width="180" sortable="custom"/>
-      <el-table-column prop="company_type" label="类型" width="100" sortable="custom"/>
-      <el-table-column prop="importance" label="重要程度" width="80" sortable="custom"/>
-      <el-table-column prop="security_contact" label="联系人" width="80" sortable="custom"/>
-      <el-table-column prop="security_phone" label="电话" width="120" sortable="custom"/>
+      <el-table-column prop="credit_code" label="信用代码" width="180" sortable="custom">
+        <template #default="{row}"><span v-if="row.masked" class="masked-text">***</span><span v-else>{{ row.credit_code }}</span></template>
+      </el-table-column>
+      <el-table-column prop="company_type" label="类型" width="100" sortable="custom">
+        <template #default="{row}"><span v-if="row.masked" class="masked-text">***</span><span v-else>{{ row.company_type }}</span></template>
+      </el-table-column>
+      <el-table-column prop="importance" label="重要程度" width="80" sortable="custom">
+        <template #default="{row}"><span v-if="row.masked" class="masked-text">***</span><span v-else>{{ row.importance }}</span></template>
+      </el-table-column>
+      <el-table-column prop="security_contact" label="联系人" width="80" sortable="custom">
+        <template #default="{row}"><span v-if="row.masked" class="masked-text">***</span><span v-else>{{ row.security_contact }}</span></template>
+      </el-table-column>
+      <el-table-column prop="security_phone" label="电话" width="120" sortable="custom">
+        <template #default="{row}"><span v-if="row.masked" class="masked-text">***</span><span v-else>{{ row.security_phone }}</span></template>
+      </el-table-column>
       <el-table-column prop="created_by_name" label="数据添加者" width="90" />
-      <el-table-column prop="claimed_by_name" label="认领人" width="80" />
+      <el-table-column prop="claimed_by_name" label="认领人" width="80">
+        <template #default="{row}"><span v-if="row.masked" class="masked-text">***</span><span v-else>{{ row.claimed_by_name }}</span></template>
+      </el-table-column>
       <el-table-column prop="created_at" label="维护时间" width="110" sortable="custom">
         <template #default="{row}">{{ row.created_at ? new Date(row.created_at).toLocaleDateString('zh-CN') : '' }}</template>
       </el-table-column>
       <el-table-column label="操作" width="100" fixed="right">
         <template #default="{row}">
-          <template v-if="authStore.can('supply_chain','edit') || row.created_by === authStore.user?.id || row.claimed_by === authStore.user?.id">
-            <el-tooltip content="编辑"><el-button link type="primary" :icon="Edit" size="small" @click="openEdit(row)"/></el-tooltip>
-            <el-tooltip content="删除"><el-button link type="danger" :icon="Delete" size="small" @click="handleDelete(row)"/></el-tooltip>
+          <template v-if="!row.masked && (authStore.can('supply_chain','edit') || authStore.can('supply_chain','delete'))">
+            <el-tooltip v-if="authStore.can('supply_chain','edit')" content="编辑"><el-button link type="primary" :icon="Edit" size="small" @click="openEdit(row)"/></el-tooltip>
+            <el-tooltip v-if="authStore.can('supply_chain','delete')" content="删除"><el-button link type="danger" :icon="Delete" size="small" @click="handleDelete(row)"/></el-tooltip>
           </template>
           <span v-else style="color:#c0c4cc;font-size:12px">-</span>
         </template>
@@ -70,7 +89,7 @@
       <template #header="{ title }">
         <div style="display:flex;align-items:center;gap:12px">
           <span>{{ title }}</span>
-          <el-button v-if="isEdit" size="small" type="warning" plain @click="openSharedLink">外链填报</el-button>
+          <el-button v-if="isEdit && authStore.can('supply_chain','edit')" size="small" type="warning" plain @click="openSharedLink">外链填报</el-button>
         </div>
       </template>
       <el-scrollbar max-height="70vh">
@@ -470,6 +489,8 @@ onMounted(() => {
 .page-header h2{margin:0;font-size:20px}
 .header-actions{display:flex;gap:8px}
 .filter-bar{margin-bottom:14px;display:flex;gap:10px;align-items:center}
+.mask-hint{margin-bottom:10px;padding:8px 12px;border-radius:8px;background:rgba(15,118,110,.06);border:1px solid rgba(15,118,110,.15);color:#0f766e;font-size:12px;line-height:1.5}
+.masked-text{color:#c0c4cc;letter-spacing:1px;user-select:none}
 
 /* ═══════════════ 对话框表单 ═══════════════ */
 .sc-section{margin-bottom:4px}

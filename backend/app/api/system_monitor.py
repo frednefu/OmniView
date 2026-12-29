@@ -1,5 +1,6 @@
 """系统监控 — API 端点"""
 from __future__ import annotations
+import json
 from datetime import datetime
 from fastapi import APIRouter, Depends, Query, HTTPException
 from sqlalchemy.orm import Session
@@ -102,26 +103,12 @@ def _get_user_dept_ids(user, db: Session) -> set[int] | None:
 
 def _filter_systems_by_user(query, user, db: Session):
     """按 RBAC 数据权限（info_systems）过滤信息系统查询。"""
-    from app.services.rbac_service import get_data_scope, get_scope_visible_dept_ids
+    from app.services.rbac_service import get_data_scope
+    from app.api.info_systems import _apply_system_scope
     scope = get_data_scope(db, user, "info_systems") or "self"
     if scope == "all":
         return query
-    if scope == "dept":
-        if getattr(user, "department_id", None):
-            return query.filter(InfoSystem.dept_id == user.department_id)
-        return query.filter(InfoSystem.id == -1)
-    visible = get_scope_visible_dept_ids(db, user, scope)
-    q = query.filter(InfoSystem.dept_id.in_(list(visible or set()) or [-1]))
-    if scope == "self":
-        user_gh = str(user.gh or user.id)
-        q = q.filter(
-            (InfoSystem.manager_gh == user_gh) |
-            (InfoSystem.manager_gh == None) |
-            (InfoSystem.manager_gh == "") |
-            (InfoSystem.created_by == user.id) |
-            (InfoSystem.claimed_by == user.id)
-        )
-    return q
+    return _apply_system_scope(query, db, user, scope)
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -178,18 +165,11 @@ def list_system_assets(
     sys = db.query(InfoSystem).filter(InfoSystem.id == system_id).first()
     if not sys:
         raise HTTPException(404, "信息系统不存在")
-    from app.services.rbac_service import get_data_scope, get_scope_visible_dept_ids
+    from app.services.rbac_service import get_data_scope
+    from app.api.info_systems import _system_in_scope
     scope = get_data_scope(db, current_user, "info_systems") or "self"
-    if scope != "all":
-        user_gh = str(current_user.gh or current_user.id)
-        if scope == "self":
-            allowed = (sys.manager_gh == user_gh) or (sys.created_by == current_user.id)
-        elif scope == "dept":
-            allowed = (sys.dept_id == getattr(current_user, "department_id", None))
-        else:
-            allowed = sys.dept_id in (get_scope_visible_dept_ids(db, current_user, scope) or set())
-        if not allowed:
-            raise HTTPException(403, "无权访问该系统")
+    if scope != "all" and not _system_in_scope(db, current_user, sys, scope):
+        raise HTTPException(403, "无权访问该系统")
 
     links = db.query(SystemAssetLink).filter(
         SystemAssetLink.info_system_id == system_id
@@ -988,69 +968,91 @@ def auto_link_assets(
                         ips.append(ip.strip())
         return ips
 
-    # ── 2. 域名 → 公网IP → F5 VS → rules 域名→pool → 成员IP ──
+    # ── 2. 域名 → 公网IP → F5 路由映射 → 成员IP ──
+    # 注意：一个公网 IP 可能被多个 VS/多个域名共享（如 202.118.223.23）。
+    # 必须优先使用该域名明确的 iRule 路由映射；只有“公网 IP 专享 VS”或 VS 默认 Pool
+    # 名称明确属于该域名时，才允许使用 VS 默认 Pool，避免把同一 VIP 下其他业务的 Pool 误关联进来。
     member_ips = set()          # 正确链路解析出的内网成员 IP
     direct_vm_ips = set()       # 无 F5 VS 时由公网 IP 直接匹配虚拟机
+
+    def _vs_has_rules(vs) -> bool:
+        raw = (vs.rules or "").strip()
+        if not raw:
+            return False
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, list):
+                return any(str(x).strip() for x in parsed)
+            return bool(parsed)
+        except Exception:
+            return raw not in ("", "[]", "null", "None")
+
+    def _link_default_pool(vs):
+        """关联 VS 默认 Pool 的全部成员（仅用于确认无歧义的直连场景）。"""
+        if not vs.pool_name:
+            return
+        for m in db.query(F5PoolMember).filter(
+            F5PoolMember.f5_device_id == vs.f5_device_id,
+            F5PoolMember.pool_name == vs.pool_name,
+            F5PoolMember.member_ip != "",
+        ).all():
+            _link_f5_member(vs.pool_name, m.member_ip, m.member_port)
+            member_ips.add(m.member_ip)
 
     for domain in domains:
         pub_ips = _get_public_ips(domain)
 
-        matched_vs = []
-        if pub_ips:
-            matched_vs = db.query(F5VirtualServer).filter(
-                F5VirtualServer.vs_ip.in_(pub_ips)
-            ).all()
+        # 2.1 优先：该域名明确的 iRule 路由映射（域名 → VS → Pool → 成员）
+        app_rows = db.query(F5ApplicationMap).filter(
+            F5ApplicationMap.source == "irule",
+            sa_func.lower(F5ApplicationMap.domain_name).like(domain + "%"),
+        ).all()
+        app_rows = [
+            am for am in app_rows
+            if (am.domain_name or "").strip().lower() == domain
+            or (am.domain_name or "").strip().lower().startswith(domain + ":")
+        ]
+        # 域名有公网解析时，仅采用实际解析到的 VS IP 对应映射，避免使用过期映射
+        if pub_ips and app_rows:
+            app_rows = [am for am in app_rows if (am.vs_ip or "").strip() in pub_ips]
+        if app_rows:
+            for am in app_rows:
+                if am.vs_name:
+                    _link_f5_vs(am.vs_name)
+                if am.member_ip:
+                    _link_f5_member(am.pool_name or "", am.member_ip, am.member_port)
+                    member_ips.add(am.member_ip)
+            continue
 
-        # 若公网 IP 未匹配到 VS，则根据 ApplicationMap 的域名规则映射兜底
+        # 2.2 无域名 iRule 映射：考虑公网 IP 直连 VS 默认 Pool 的场景
+        if not pub_ips:
+            continue
+        matched_vs = db.query(F5VirtualServer).filter(
+            F5VirtualServer.vs_ip.in_(pub_ips)
+        ).all()
         if not matched_vs:
-            app_fallback = db.query(F5ApplicationMap).filter(
-                sa_func.lower(F5ApplicationMap.domain_name) == domain,
-                F5ApplicationMap.source == "irule",
-            ).all()
-            if app_fallback:
-                for am in app_fallback:
-                    if am.vs_name:
-                        _link_f5_vs(am.vs_name)
-                    if am.member_ip:
-                        _link_f5_member(am.pool_name or "", am.member_ip, am.member_port)
-                        member_ips.add(am.member_ip)
-                continue
             # 无 F5 介入：公网 IP 直接指向虚拟机
             for ip in pub_ips:
                 direct_vm_ips.add(ip)
             continue
-
-        for vs in matched_vs:
-            _link_f5_vs(vs.name)
-            # 查询该域名在该 VS 对应的 iRule 规则映射（域名 → Pool）
-            vs_app_rows = db.query(F5ApplicationMap).filter(
-                sa_func.lower(F5ApplicationMap.domain_name) == domain,
-                F5ApplicationMap.f5_device_id == vs.f5_device_id,
-                F5ApplicationMap.source == "irule",
-            ).all()
-            vs_app_rows = [
-                am for am in vs_app_rows
-                if (am.vs_name and am.vs_name == vs.name)
-                or (am.vs_ip == vs.vs_ip and (am.vs_port == vs.vs_port))
-            ]
-
-            if vs_app_rows:
-                # 规则匹配到域名：只取规则中该域名对应 Pool 的成员（不使用 VS 默认 Pool）
-                for am in vs_app_rows:
-                    if am.member_ip:
-                        _link_f5_member(am.pool_name or "", am.member_ip, am.member_port)
-                        member_ips.add(am.member_ip)
-                continue
-
-            # 无该域名的规则映射：按 F5 语义回退到 VS 直接绑定的默认 Pool
-            if vs.pool_name:
-                for m in db.query(F5PoolMember).filter(
-                    F5PoolMember.f5_device_id == vs.f5_device_id,
-                    F5PoolMember.pool_name == vs.pool_name,
-                    F5PoolMember.member_ip != "",
-                ).all():
-                    _link_f5_member(vs.pool_name, m.member_ip, m.member_port)
-                    member_ips.add(m.member_ip)
+        # 同名 VS 可能在不同 F5 设备上重复，按名称归一判断是否共享 VIP
+        unique_vs_names = {vs.name for vs in matched_vs if vs.name}
+        no_rule_vs = [vs for vs in matched_vs if not _vs_has_rules(vs)]
+        if not no_rule_vs:
+            # 该 VIP 上的 VS 均配置了 iRule，但没有匹配此域名的规则 -> 不能关联默认 Pool
+            continue
+        if len(unique_vs_names) == 1:
+            # 该公网 IP 专属于单个无规则 VS，直接使用其默认 Pool
+            for vs in no_rule_vs:
+                _link_f5_vs(vs.name)
+                _link_default_pool(vs)
+            continue
+        # 共享 VIP 场景：仅当 VS 默认 Pool 名称明确包含该域名时才使用
+        for vs in no_rule_vs:
+            pool_lc = (vs.pool_name or "").strip().lower()
+            if pool_lc and domain in pool_lc:
+                _link_f5_vs(vs.name)
+                _link_default_pool(vs)
 
     # ── 3. 内网成员 IP / 直连公网 IP → 虚拟机 ──
     def _find_vms_by_ip(ip: str) -> set[str]:
@@ -1106,7 +1108,52 @@ def auto_link_assets(
         ).all():
             _link("qax", f"{q.machine_name or q.ipv4 or ''}@@{ip}", "安全")
 
-    # ── 6. 已绑定VM补充（无成员IP兜底）─
+    # ── 6. 清理旧的错误关联（不在本次准确链路结果中的 VS/成员，以及由错误成员带出的VM/备份/椒图）─
+    import re as _re
+    removed_member_ips = set()
+    for l in list(existing_links):
+        if l.asset_type == "f5_vs":
+            if _norm_link_key("f5_vs", l.asset_key) not in desired_f5_vs:
+                db.delete(l)
+                removed += 1
+        elif l.asset_type == "f5_member":
+            if _norm_link_key("f5_member", l.asset_key) not in desired_f5_member:
+                m = _re.search(r"(\d{1,3}(?:\.\d{1,3}){3})", l.asset_key or "")
+                if m:
+                    removed_member_ips.add(m.group(1))
+                db.delete(l)
+                removed += 1
+
+    # 错误 F5 成员 IP 带出的自动关联 VM（人工标注过角色的关联保留）
+    removed_vm_names = set()
+    removed_vm_ips = set()
+    if removed_member_ips:
+        for l in list(existing_links):
+            if l.asset_type != "vm" or l.asset_key in vm_names_found:
+                continue
+            if (l.asset_label or "").strip():
+                continue
+            vm = db.query(VMInventory).filter(VMInventory.vm_name == l.asset_key).first()
+            if not vm:
+                continue
+            vm_ips = {ip.strip() for ip in (vm.ip_address or "").split(",") if ip.strip()}
+            if vm_ips & removed_member_ips:
+                removed_vm_names.add(l.asset_key)
+                removed_vm_ips.update(vm_ips)
+                db.delete(l)
+                removed += 1
+        # 清理这些错误 VM 的自动备份/椒图关联
+        for l in list(existing_links):
+            if l.asset_type == "backup" and l.asset_key in removed_vm_names:
+                db.delete(l)
+                removed += 1
+            elif l.asset_type == "qax":
+                qax_ip = (l.asset_key or "").split("@@")[-1] if "@@" in (l.asset_key or "") else ""
+                if qax_ip and (qax_ip in removed_member_ips or qax_ip in removed_vm_ips):
+                    db.delete(l)
+                    removed += 1
+
+    # ── 7. 已绑定VM补充（无成员IP兜底）─
     for l in db.query(SystemAssetLink).filter(
         SystemAssetLink.info_system_id == system_id,
         SystemAssetLink.asset_type == "vm",
@@ -1124,17 +1171,6 @@ def auto_link_assets(
                             (QianXinServer.ipv4 == ip) | (QianXinServer.intranet_ip == ip)
                         ).all():
                             _link("qax", f"{q.machine_name or q.ipv4 or ''}@@{ip}", "安全")
-
-    # ── 7. 清理旧的错误 F5 关联（不在本次准确链路结果中的 VS/成员）─
-    for l in list(existing_links):
-        if l.asset_type == "f5_vs":
-            if _norm_link_key("f5_vs", l.asset_key) not in desired_f5_vs:
-                db.delete(l)
-                removed += 1
-        elif l.asset_type == "f5_member":
-            if _norm_link_key("f5_member", l.asset_key) not in desired_f5_member:
-                db.delete(l)
-                removed += 1
 
     db.commit()
     msg = f"自动关联完成，新增 {added} 个资产"

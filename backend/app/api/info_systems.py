@@ -14,7 +14,7 @@ from app.models.info_system import InfoSystem, DjDjRecord, IcpRecord, SupplyChai
 from app.models.user import User
 from app.models.department import Department
 from app.models.zdns import ZDNSDomainMap
-from app.services.rbac_service import get_data_scope, get_scope_visible_dept_ids
+from app.services.rbac_service import get_data_scope, get_scope_visible_dept_ids, has_permission
 from app.utils.security import hash_password, generate_random_password
 from app.api.deps import get_current_user, require_admin, require_admin_or_dept
 from app.utils.upload_safety import MAX_IMAGE_BYTES, MAX_IMPORT_BYTES, read_upload_limited, validate_image_upload
@@ -252,6 +252,73 @@ def register_staff(body: dict, db: Session = Depends(get_db), current_user: User
 _IS_SORTABLE = {"system_name","system_type","sub_type","ip_address","domain","entry_url",
     "manager_name","owner_name","fill_type","url_status","remark","belong_dept_name"}
 
+
+def _system_scope_dept_users(db: Session, user: User, scope: str):
+    """返回数据范围内部门ID集合及这些部门下的用户 (用户ID集合, 工号集合)。all 时部门集合为 None。"""
+    if scope == "all":
+        return None, set(), set()
+    dept_ids = get_scope_visible_dept_ids(db, user, scope) or set()
+    if not dept_ids:
+        return set(), set(), set()
+    rows = db.query(User.id, User.gh).filter(User.department_id.in_(list(dept_ids))).all()
+    uids = {r[0] for r in rows}
+    ghs = {str(r[1]) for r in rows if r[1]}
+    return set(dept_ids), uids, ghs
+
+
+def _apply_system_scope(q, db: Session, user: User, scope: str):
+    """信息系统查询按数据范围过滤：本人 / 本部门 / 本单位（包含范围内全部用户的信息系统） / 全校。"""
+    if scope == "all":
+        return q
+    if scope == "self":
+        visible = get_scope_visible_dept_ids(db, user, "self") or set()
+        q = q.filter(InfoSystem.dept_id.in_(list(visible) or [-1]))
+        uid = str(user.gh or user.id)
+        from sqlalchemy import or_ as _or
+        return q.filter(_or(
+            InfoSystem.manager_gh == uid,
+            InfoSystem.manager_gh == None,
+            InfoSystem.manager_gh == "",
+            InfoSystem.created_by == user.id,
+            InfoSystem.claimed_by == user.id,
+        ))
+    dept_ids, uids, ghs = _system_scope_dept_users(db, user, scope)
+    if not dept_ids:
+        return q.filter(InfoSystem.id < 0)
+    from sqlalchemy import or_ as _or, and_ as _and
+    conds = [InfoSystem.dept_id.in_(list(dept_ids))]
+    if ghs:
+        conds.append(InfoSystem.manager_gh.in_(list(ghs)))
+    if uids:
+        # 已指定管理员的信息系统以管理员所属部门为准；仅管理员为空时才按创建人/认领人归属
+        conds.append(_and(
+            _or(InfoSystem.manager_gh.is_(None), InfoSystem.manager_gh == ""),
+            _or(InfoSystem.created_by.in_(list(uids)), InfoSystem.claimed_by.in_(list(uids))),
+        ))
+    return q.filter(_or(*conds))
+
+
+def _system_in_scope(db: Session, user: User, rec: InfoSystem, scope: str) -> bool:
+    """判断单条信息系统是否在当前角色数据范围内。"""
+    if scope == "all":
+        return True
+    if scope == "self":
+        gh = str(user.gh or user.id)
+        return (
+            rec.created_by == user.id
+            or rec.claimed_by == user.id
+            or str(rec.manager_gh or "") == gh
+        )
+    dept_ids, uids, ghs = _system_scope_dept_users(db, user, scope)
+    if rec.dept_id in dept_ids:
+        return True
+    mgr_gh = str(rec.manager_gh or "").strip()
+    if mgr_gh:
+        # 已指定管理员：严格按管理员所属部门归属，创建人/认领人部门不覆盖
+        return mgr_gh in ghs
+    # 管理员为空：按创建人/认领人所属部门归属
+    return rec.created_by in uids or rec.claimed_by in uids
+
 _DOMAIN_TOKEN_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
 
 
@@ -376,16 +443,8 @@ def get_system_by_id(
     if not rec:
         raise HTTPException(404, "信息系统不存在")
     scope = get_data_scope(db, user, "info_systems") or "self"
-    if scope != "all":
-        if scope == "self":
-            gh = str(user.gh or user.id)
-            if (rec.created_by != user.id and rec.claimed_by != user.id
-                    and str(rec.manager_gh or "") != gh):
-                raise HTTPException(403, "无权访问该信息系统")
-        else:
-            allowed = get_scope_visible_dept_ids(db, user, scope) or set()
-            if rec.dept_id not in allowed:
-                raise HTTPException(403, "无权访问该信息系统")
+    if not _system_in_scope(db, user, rec, scope):
+        raise HTTPException(403, "无权访问该信息系统")
     dept = db.query(Department).get(rec.dept_id) if rec.dept_id else None
     data = {c.name: getattr(rec, c.name) for c in rec.__table__.columns}
     data["belong_dept_name"] = dept.dwmc if dept else ""
@@ -403,25 +462,7 @@ def list_systems(page: int = Query(1, ge=1), size: int = Query(20, ge=1, le=100)
     q = db.query(InfoSystem)
     # 按 RBAC 数据权限（info_systems）过滤：本人 / 本部门 / 本单位 / 全校
     scope = get_data_scope(db, user, "info_systems") or "self"
-    if scope != "all":
-        if scope == "dept":
-            if getattr(user, "department_id", None):
-                q = q.filter(InfoSystem.dept_id == user.department_id)
-            else:
-                q = q.filter(InfoSystem.id == -1)
-        else:
-            visible = get_scope_visible_dept_ids(db, user, scope)
-            q = q.filter(InfoSystem.dept_id.in_(list(visible or set()) or [-1]))
-        if scope == "self":
-            uid = str(user.gh or user.id)
-            from sqlalchemy import or_ as _or
-            q = q.filter(_or(
-                InfoSystem.manager_gh == uid,
-                InfoSystem.manager_gh == None,
-                InfoSystem.manager_gh == "",
-                InfoSystem.created_by == user.id,
-                InfoSystem.claimed_by == user.id,
-            ))
+    q = _apply_system_scope(q, db, user, scope)
     if search:
         kw = f"%{search}%"
         q = q.filter(InfoSystem.system_name.like(kw) | InfoSystem.ip_address.like(kw) | InfoSystem.domain.like(kw) | InfoSystem.manager_name.like(kw) | InfoSystem.owner_name.like(kw))
@@ -466,21 +507,40 @@ def list_systems(page: int = Query(1, ge=1), size: int = Query(20, ge=1, le=100)
     return {"items": result, "total": total}
 
 
+_MODEL_PERM_KEYS = {
+    "info_system": "info_systems",
+    "djdj": "djdj",
+    "icp": "icp",
+    "supply_chain": "supply_chain",
+}
+
+
+def _require_model_permission(db: Session, user: User, model: str, action: str = "edit"):
+    key = _MODEL_PERM_KEYS.get(model)
+    if key and not has_permission(db, user, key, action):
+        raise HTTPException(403, f"无「{key}」权限（{action}）")
+
+
 # 批量认领/撤销
 @router.post("/batch-claim")
 def batch_claim(body: dict, db: Session = Depends(get_db), user=Depends(get_current_user)):
     models = {"info_system": InfoSystem, "djdj": DjDjRecord, "icp": IcpRecord, "supply_chain": SupplyChain}
     m = models.get(body.get("model", ""))
     if not m: raise HTTPException(400, "不支持的类型")
+    _require_model_permission(db, user, body.get("model", ""), "edit")
     from datetime import datetime, timezone, timedelta
     tz = timezone(timedelta(hours=8))
     now = datetime.now(tz).replace(tzinfo=None)
+    is_system_model = body.get("model") == "info_system"
+    sys_scope = (get_data_scope(db, user, "info_systems") or "self") if is_system_model else None
     count = 0
     for rid in body.get("ids", []):
         rec = db.query(m).get(rid)
         if not rec: continue
-        if body.get("model") == "info_system":
-            # 信息系统：认领 = 设置为管理员
+        if is_system_model:
+            # 信息系统：认领 = 设置为管理员（仅可认领数据范围内的系统）
+            if not _system_in_scope(db, user, rec, sys_scope):
+                continue
             if rec.manager_gh and rec.manager_gh.strip():
                 continue  # 已有管理员
             rec.manager_gh = str(user.gh or user.id)
@@ -504,6 +564,7 @@ def batch_cancel_systems(body: dict, db: Session = Depends(get_db), user=Depends
     models = {"info_system": InfoSystem, "djdj": DjDjRecord, "icp": IcpRecord, "supply_chain": SupplyChain}
     m = models.get(body.get("model", ""))
     if not m: raise HTTPException(400, "不支持的类型")
+    _require_model_permission(db, user, body.get("model", ""), "edit")
     ids = body.get("ids", [])
     if not ids: raise HTTPException(400, "请选择记录")
     user_gh = str(user.gh or user.id)
@@ -532,6 +593,7 @@ def batch_revoke(body: dict, db: Session = Depends(get_db), user=Depends(get_cur
     models = {"info_system": InfoSystem, "djdj": DjDjRecord, "icp": IcpRecord, "supply_chain": SupplyChain}
     m = models.get(body.get("model", ""))
     if not m: raise HTTPException(400, "不支持的类型")
+    _require_model_permission(db, user, body.get("model", ""), "edit")
     count = 0
     for rid in body.get("ids", []):
         rec = db.query(m).get(rid)
@@ -592,13 +654,21 @@ def revoke_record(model: str, rec_id: int, db: Session = Depends(get_db), user=D
 
 
 @router.post("/batch-delete")
-def batch_delete_systems(body: dict, db: Session = Depends(get_db), _=Depends(require_admin)):
+def batch_delete_systems(body: dict, db: Session = Depends(get_db), user=Depends(require_admin)):
     ids = body.get("ids", [])
     if not ids:
         raise HTTPException(400, "请选择记录")
-    db.query(InfoSystem).filter(InfoSystem.id.in_(ids)).delete(synchronize_session=False)
+    scope = get_data_scope(db, user, "info_systems") or "self"
+    recs = db.query(InfoSystem).filter(InfoSystem.id.in_(ids)).all()
+    allowed_ids = [r.id for r in recs if _system_in_scope(db, user, r, scope)]
+    if allowed_ids:
+        db.query(InfoSystem).filter(InfoSystem.id.in_(allowed_ids)).delete(synchronize_session=False)
     db.commit()
-    return {"message": f"已删除 {len(ids)} 条"}
+    skipped = len(ids) - len(allowed_ids)
+    msg = f"已删除 {len(allowed_ids)} 条"
+    if skipped > 0:
+        msg += f"，跳过无权删除 {skipped} 条"
+    return {"message": msg}
 
 
 # 不可由前端直接修改的只读列
@@ -689,13 +759,10 @@ def update_system(sys_id: int, body: dict, db: Session = Depends(get_db), user=D
     sys = db.query(InfoSystem).get(sys_id)
     if not sys:
         raise HTTPException(404, "记录不存在")
-    # 非管理员只能编辑自己创建的数据
-    # 管理员/创建人可编辑，负责人仅浏览
-    user_gh = str(user.gh or user.id)
-    if not _is_admin(user) and sys.created_by != user.id and user_gh != str(sys.manager_gh or ""):
-        if sys.owner_gh and user_gh == str(sys.owner_gh):
-            raise HTTPException(403, "负责人只能浏览，不能编辑数据")
-        raise HTTPException(403, "只能编辑自己创建或管理的数据")
+    # 权限由角色授权（info_systems 编辑权限）与数据范围共同控制
+    scope = get_data_scope(db, user, "info_systems") or "self"
+    if not _system_in_scope(db, user, sys, scope):
+        raise HTTPException(403, "无权编辑该信息系统（超出当前角色数据范围）")
     clean = _sanitize_body(body, InfoSystem)
     try:
         for k, v in clean.items():
@@ -715,8 +782,9 @@ def delete_system(sys_id: int, db: Session = Depends(get_db), user=Depends(get_c
     sys = db.query(InfoSystem).get(sys_id)
     if not sys:
         raise HTTPException(404, "记录不存在")
-    if not _is_admin(user) and sys.created_by != user.id:
-        raise HTTPException(403, "只能删除自己创建的数据")
+    scope = get_data_scope(db, user, "info_systems") or "self"
+    if not _system_in_scope(db, user, sys, scope):
+        raise HTTPException(403, "无权删除该信息系统（超出当前角色数据范围）")
     db.delete(sys)
     db.commit()
     return {"message": "已删除"}
@@ -1300,8 +1368,10 @@ def _do_import(file: UploadFile, mode: str, db: Session):
 # ── Excel 导出 ──
 
 @router.get("/export")
-def export_excel(db: Session = Depends(get_db), _=Depends(require_admin)):
-    items = db.query(InfoSystem).order_by(InfoSystem.id).all()
+def export_excel(db: Session = Depends(get_db), user=Depends(require_admin)):
+    scope = get_data_scope(db, user, "info_systems") or "self"
+    q = _apply_system_scope(db.query(InfoSystem), db, user, scope)
+    items = q.order_by(InfoSystem.id).all()
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "信息系统"
@@ -1449,8 +1519,7 @@ def create_djdj(body: dict, db: Session = Depends(get_db), user=Depends(get_curr
 def update_djdj(rec_id: int, body: dict, db: Session = Depends(get_db), user=Depends(get_current_user)):
     rec = db.query(DjDjRecord).get(rec_id)
     if not rec: raise HTTPException(404, "不存在")
-    if not _is_admin(user) and rec.created_by != user.id:
-        raise HTTPException(403, "只能编辑自己创建的数据")
+    # 权限由角色授权中的「等保信息维护」编辑权限控制
     data = dict(body)
     if "dept_name" in data and "eval_org" not in data:
         data["eval_org"] = data.pop("dept_name")
@@ -1470,8 +1539,7 @@ def update_djdj(rec_id: int, body: dict, db: Session = Depends(get_db), user=Dep
 def delete_djdj(rec_id: int, db: Session = Depends(get_db), user=Depends(get_current_user)):
     rec = db.query(DjDjRecord).get(rec_id)
     if not rec: raise HTTPException(404, "不存在")
-    if not _is_admin(user) and rec.created_by != user.id:
-        raise HTTPException(403, "只能删除自己创建的数据")
+    # 权限由角色授权中的「等保信息维护」删除权限控制
     db.delete(rec); db.commit()
     return {"message": "已删除"}
 
@@ -1487,8 +1555,7 @@ def batch_delete_djdj(body: dict, db: Session = Depends(get_db), _=Depends(requi
 def upload_djdj_image(rec_id: int, file: UploadFile, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     rec = db.query(DjDjRecord).get(rec_id)
     if not rec: raise HTTPException(404, "不存在")
-    if not _is_admin(current_user) and rec.created_by != current_user.id:
-        raise HTTPException(403, "只能为自己创建的数据上传图片")
+    # 上传图片属于编辑操作，由等保编辑权限控制
     data = read_upload_limited(file, MAX_IMAGE_BYTES, "图片文件不能超过 5 MB")
     ext = validate_image_upload(file, data)
     upload_dir = os.path.join(UPLOAD_ROOT, "djdj")
@@ -1505,8 +1572,7 @@ def upload_djdj_image(rec_id: int, file: UploadFile, db: Session = Depends(get_d
 def delete_djdj_image(rec_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     rec = db.query(DjDjRecord).get(rec_id)
     if not rec: raise HTTPException(404, "不存在")
-    if not _is_admin(current_user) and rec.created_by != current_user.id:
-        raise HTTPException(403, "只能删除自己创建数据的图片")
+    # 删除图片属于编辑操作，中间件按等保编辑权限校验
     if rec.image_path:
         filepath = _safe_upload_path(rec.image_path)
         if filepath and os.path.isfile(filepath):
@@ -1688,22 +1754,40 @@ def search_djdj(q: str = Query(""), db: Session = Depends(get_db), _=Depends(get
 
 _SC_SORTABLE = {"company_name","credit_code","company_type","importance","security_contact","security_phone","created_at"}
 
+def _my_supply_chain_vendor_names(db: Session, user: User) -> set:
+    """当前用户管理的信息系统所使用的供应链单位名称集合。"""
+    user_gh = str(user.gh or user.id)
+    rows = db.query(InfoSystem.vendor_name).filter(
+        InfoSystem.manager_gh == user_gh,
+        InfoSystem.vendor_name.isnot(None), InfoSystem.vendor_name != "",
+    ).all()
+    return {r[0] for r in rows if r[0]}
+
+
+def _is_supply_chain_mine(rec: SupplyChain, user: User, my_vendor_names: set | None = None) -> bool:
+    """供应链数据是否属于当前用户：本人添加、本人认领，或本人管理信息系统的供应商。"""
+    if rec.created_by == user.id or rec.claimed_by == user.id:
+        return True
+    if my_vendor_names is not None:
+        return rec.company_name in my_vendor_names
+    return False
+
+
 @router.get("/supply-chain")
 def list_supply_chain(page: int = Query(1, ge=1), size: int = Query(20, ge=1, le=100),
                       search: str = Query(""), sort_field: str = Query(""), sort_order: str = Query("desc"),
                       db: Session = Depends(get_db), user=Depends(get_current_user)):
+    is_admin = _is_admin(user)
     q = db.query(SupplyChain)
-    if not _is_admin(user):
-        if not _is_dept_admin_or_admin(user):
-            q = q.filter((SupplyChain.claimed_by == user.id) | (SupplyChain.claimed_by == None))
     if search:
-        # 多条件搜索：单位名称 / 数据添加者 / 认领人
+        # 搜索：单位名称 / 数据添加者（管理员额外支持认领人）
         from sqlalchemy import or_
         user_ids = [u[0] for u in db.query(User.id).filter(User.name.contains(search)).all()]
         conditions = [SupplyChain.company_name.contains(search)]
         if user_ids:
             conditions.append(SupplyChain.created_by.in_(user_ids))
-            conditions.append(SupplyChain.claimed_by.in_(user_ids))
+            if is_admin:
+                conditions.append(SupplyChain.claimed_by.in_(user_ids))
         q = q.filter(or_(*conditions))
     total = q.count()
     if sort_field and sort_field in _SC_SORTABLE:
@@ -1731,20 +1815,45 @@ def list_supply_chain(page: int = Query(1, ge=1), size: int = Query(20, ge=1, le
             "GROUP BY vendor_name"
         ), {"names": tuple(company_names)}).fetchall()
         ref_counts = {r[0]: r[1] for r in ref_rows}
-    user_gh = str(user.gh or user.id)
-    my_vendor_names = set()
-    if not _is_admin(user):
-        my_vendors = db.query(InfoSystem.vendor_name).filter(
-            InfoSystem.manager_gh == user_gh,
-            InfoSystem.vendor_name.isnot(None), InfoSystem.vendor_name != ""
-        ).all()
-        my_vendor_names = {v[0] for v in my_vendors}
-    return {"items": [{**{c.name: getattr(r, c.name) for c in r.__table__.columns},
-                       "created_by_name": user_map.get(r.created_by, ""),
-                       "claimed_by_name": user_map.get(r.claimed_by, ""),
-                       "ref_count": ref_counts.get(r.company_name, 0),
-                       "is_mine": r.company_name in my_vendor_names if not _is_admin(user) else False}
-            for r in items], "total": total}
+    my_vendor_names = set() if is_admin else _my_supply_chain_vendor_names(db, user)
+
+    result = []
+    for r in items:
+        created_by_name = user_map.get(r.created_by, "")
+        ref_count = ref_counts.get(r.company_name, 0)
+        if is_admin:
+            result.append({
+                **{c.name: getattr(r, c.name) for c in r.__table__.columns},
+                "created_by_name": created_by_name,
+                "claimed_by_name": user_map.get(r.claimed_by, ""),
+                "ref_count": ref_count,
+                "is_mine": False,
+                "masked": False,
+            })
+            continue
+        is_mine = _is_supply_chain_mine(r, user, my_vendor_names)
+        if is_mine:
+            # 我的数据：返回全部字段
+            result.append({
+                **{c.name: getattr(r, c.name) for c in r.__table__.columns},
+                "created_by_name": created_by_name,
+                "claimed_by_name": user_map.get(r.claimed_by, ""),
+                "ref_count": ref_count,
+                "is_mine": True,
+                "masked": False,
+            })
+        else:
+            # 其他数据：仅返回单位名称、关联系统数量、数据添加者、维护时间
+            result.append({
+                "id": r.id,
+                "company_name": r.company_name,
+                "ref_count": ref_count,
+                "created_by_name": created_by_name,
+                "created_at": r.created_at,
+                "is_mine": False,
+                "masked": True,
+            })
+    return {"items": result, "total": total}
 
 @router.post("/supply-chain")
 def create_supply_chain(body: dict, db: Session = Depends(get_db), user=Depends(get_current_user)):
@@ -1790,7 +1899,7 @@ def _normalize_industry(val: str) -> str:
 
 @router.post("/supply-chain/import")
 def import_supply_chain(file: UploadFile, db: Session = Depends(get_db), _=Depends(require_admin)):
-    """从信息系统管理 Excel 文件中导入供应链单位信息（去重）。"""
+    """从信息系统管理 Excel 文件中导入供应链单位信息（去重；需供应链编辑权限）。"""
     data = read_upload_limited(file, MAX_IMPORT_BYTES, "导入文件不能超过 10 MB")
     wb = openpyxl.load_workbook(io.BytesIO(data))
     ws = wb.active
@@ -1845,20 +1954,49 @@ def import_supply_chain(file: UploadFile, db: Session = Depends(get_db), _=Depen
 
 
 @router.get("/supply-chain/export")
-def export_supply_chain(db: Session = Depends(get_db), _=Depends(require_admin)):
+def export_supply_chain(db: Session = Depends(get_db), user=Depends(require_admin)):
+    """导出供应链信息；非管理员的非本人数据字段按权限脱敏。"""
+    is_admin = _is_admin(user)
     items = db.query(SupplyChain).order_by(SupplyChain.id).all()
+    # 引用数量、数据添加者信息（非本人数据仅展示允许字段）
+    company_names = [r.company_name for r in items if r.company_name]
+    ref_counts = {}
+    if company_names:
+        ref_rows = db.execute(text(
+            "SELECT vendor_name, COUNT(*) as cnt FROM info_systems "
+            "WHERE vendor_name IN :names AND vendor_name IS NOT NULL AND vendor_name != '' "
+            "GROUP BY vendor_name"
+        ), {"names": tuple(company_names)}).fetchall()
+        ref_counts = {r[0]: r[1] for r in ref_rows}
+    creator_ids = {r.created_by for r in items if r.created_by}
+    user_map = {}
+    if creator_ids:
+        user_map = {u.id: (u.name or u.username) for u in db.query(User).filter(User.id.in_(creator_ids)).all()}
+    my_vendor_names = set() if is_admin else _my_supply_chain_vendor_names(db, user)
+
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "供应链信息"
     ws.append(["单位名称", "信用代码", "注册地址", "安全责任部门", "联系人", "联系电话",
                "单位类型", "境外资本", "服务行业", "服务类型", "重要程度",
-               "URL/IP地址段", "数据最高级别", "存储位置", "存储方式", "数据库类型", "备注"])
+               "URL/IP地址段", "数据最高级别", "存储位置", "存储方式", "数据库类型", "备注",
+               "关联系统数量", "数据添加者", "维护时间"])
     for r in items:
-        ws.append([r.company_name, r.credit_code, r.address, r.security_dept,
-                   r.security_contact, r.security_phone, r.company_type,
-                   r.has_foreign_capital, r.industry, r.service_type, r.importance,
-                   r.url_ip_range, r.data_level, r.data_location, r.data_storage,
-                   r.db_type, r.remark or ""])
+        is_mine = is_admin or _is_supply_chain_mine(r, user, my_vendor_names)
+        ref_count = ref_counts.get(r.company_name, 0)
+        created_by_name = user_map.get(r.created_by, "")
+        maintain_time = r.created_at.strftime("%Y-%m-%d %H:%M:%S") if r.created_at else ""
+        if is_mine:
+            ws.append([r.company_name, r.credit_code, r.address, r.security_dept,
+                       r.security_contact, r.security_phone, r.company_type,
+                       r.has_foreign_capital, r.industry, r.service_type, r.importance,
+                       r.url_ip_range, r.data_level, r.data_location, r.data_storage,
+                       r.db_type, r.remark or "", ref_count, created_by_name, maintain_time])
+        else:
+            # 其他数据：仅单位名称、关联系统数量、数据添加者、维护时间可见，其余脱敏
+            ws.append([r.company_name, "***", "***", "***", "***", "***", "***", "***",
+                       "***", "***", "***", "***", "***", "***", "***", "***", "***",
+                       ref_count, created_by_name, maintain_time])
     buf = io.BytesIO()
     wb.save(buf)
     buf.seek(0)
@@ -1868,20 +2006,38 @@ def export_supply_chain(db: Session = Depends(get_db), _=Depends(require_admin))
     )
 
 @router.post("/supply-chain/batch-delete")
-def batch_delete_supply_chain(body: dict, db: Session = Depends(get_db), _=Depends(require_admin)):
+def batch_delete_supply_chain(body: dict, db: Session = Depends(get_db), user=Depends(require_admin)):
+    """批量删除供应链记录；非管理员仅可删除本人数据（需供应链删除权限）。"""
     ids = body.get("ids", [])
     if not ids:
         raise HTTPException(400, "请选择记录")
-    db.query(SupplyChain).filter(SupplyChain.id.in_(ids)).delete(synchronize_session=False)
+    is_admin = _is_admin(user)
+    my_vendor_names = set() if is_admin else _my_supply_chain_vendor_names(db, user)
+    recs = db.query(SupplyChain).filter(SupplyChain.id.in_(ids)).all()
+    deleted = 0
+    skipped = 0
+    for rec in recs:
+        if is_admin or _is_supply_chain_mine(rec, user, my_vendor_names):
+            db.delete(rec)
+            deleted += 1
+        else:
+            skipped += 1
     db.commit()
-    return {"message": f"已删除 {len(ids)} 条"}
+    msg = f"已删除 {deleted} 条"
+    if skipped:
+        msg += f"，跳过非本人数据 {skipped} 条"
+    return {"message": msg, "deleted": deleted, "skipped": skipped}
 
 
 @router.get("/supply-chain-refs/{rec_id}")
 def check_supply_chain_refs(rec_id: int, db: Session = Depends(get_db), user=Depends(get_current_user)):
-    """检查供应链记录被哪些信息系统引用。"""
+    """检查供应链记录被哪些信息系统引用（非管理员仅可查看本人数据详情）。"""
     rec = db.query(SupplyChain).get(rec_id)
     if not rec: raise HTTPException(404, "不存在")
+    if not _is_admin(user):
+        my_vendor_names = _my_supply_chain_vendor_names(db, user)
+        if not _is_supply_chain_mine(rec, user, my_vendor_names):
+            raise HTTPException(403, "无权查看该供应链单位的关联详情")
     refs = db.query(InfoSystem.system_name, InfoSystem.manager_name).filter(
         InfoSystem.vendor_name == rec.company_name
     ).all()
@@ -1892,8 +2048,10 @@ def check_supply_chain_refs(rec_id: int, db: Session = Depends(get_db), user=Dep
 def update_supply_chain(rec_id: int, body: dict, db: Session = Depends(get_db), user=Depends(get_current_user)):
     rec = db.query(SupplyChain).get(rec_id)
     if not rec: raise HTTPException(404, "不存在")
-    if not _is_admin(user) and rec.created_by != user.id and rec.claimed_by != user.id:
-        raise HTTPException(403, "只能编辑自己创建或认领的数据")
+    if not _is_admin(user):
+        my_vendor_names = _my_supply_chain_vendor_names(db, user)
+        if not _is_supply_chain_mine(rec, user, my_vendor_names):
+            raise HTTPException(403, "只能编辑本人的数据")
     try:
         for k, v in body.items():
             if hasattr(rec, k) and k not in _RECORD_READONLY_COLS:
@@ -1908,8 +2066,10 @@ def update_supply_chain(rec_id: int, body: dict, db: Session = Depends(get_db), 
 def delete_supply_chain(rec_id: int, db: Session = Depends(get_db), user=Depends(get_current_user)):
     rec = db.query(SupplyChain).get(rec_id)
     if not rec: raise HTTPException(404, "不存在")
-    if not _is_admin(user) and rec.created_by != user.id and rec.claimed_by != user.id:
-        raise HTTPException(403, "只能删除自己创建或认领的数据")
+    if not _is_admin(user):
+        my_vendor_names = _my_supply_chain_vendor_names(db, user)
+        if not _is_supply_chain_mine(rec, user, my_vendor_names):
+            raise HTTPException(403, "只能删除本人的数据")
     # 检查是否有信息系统引用
     refs = db.query(InfoSystem.system_name).filter(
         InfoSystem.vendor_name == rec.company_name

@@ -667,8 +667,11 @@ def _build_my_systems(db: Session, user: User, idx: _LinkIndex, scope: str = "se
         if ghs:
             conds.append(InfoSystem.manager_gh.in_(ghs))
         if uids:
-            conds.append(InfoSystem.created_by.in_(uids))
-            conds.append(InfoSystem.claimed_by.in_(uids))
+            # 已指定管理员按管理员部门归属；管理员为空才按创建人/认领人归属
+            conds.append(and_(
+                or_(InfoSystem.manager_gh.is_(None), InfoSystem.manager_gh == ""),
+                or_(InfoSystem.created_by.in_(uids), InfoSystem.claimed_by.in_(uids)),
+            ))
         q = q.filter(or_(*conds))
     systems = q.order_by(InfoSystem.system_name).all()
     if not systems:

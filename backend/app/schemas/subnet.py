@@ -138,6 +138,10 @@ class DashboardStats(BaseModel):
     zdns: ZDNSStats = ZDNSStats()
     qax: QAXStats = QAXStats()
     asset: AssetDashboardStats = AssetDashboardStats()
+    qax_alert_count: int = 0
+    qax_alert_unhandled: int = 0
+    vm_unbacked_count: int = 0
+    vm_no_qax_count: int = 0
     scan_by_source: List[SourceScanStat] = []
     last_scan_total: int = 0
     last_scan_success: int = 0

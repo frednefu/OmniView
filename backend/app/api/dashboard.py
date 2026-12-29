@@ -1,7 +1,7 @@
 import re
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
-from sqlalchemy import func, or_
+from sqlalchemy import func, or_, and_
 from pydantic import BaseModel
 
 from app.database import get_db
@@ -14,7 +14,7 @@ from app.models.esxi_host import EsxiHost
 from app.models.datastore import Datastore
 from app.models.f5 import F5Device, F5VirtualServer, F5PoolMember, F5Rule, F5ApplicationMap
 from app.models.zdns import ZDNSDevice, ZDNSRecord, ZDNSDomainMap
-from app.models.qax import QianXinDevice, QianXinServer
+from app.models.qax import QianXinDevice, QianXinServer, QianXinAlert
 from app.models.scan_log import ScanLog, ScanStatus
 from app.models.history import History
 from app.models.info_system import InfoSystem, DjDjRecord, SupplyChain
@@ -222,7 +222,7 @@ DASHBOARD_STATS_TTL = 30  # 仪表盘统计缓存 30 秒
 @router.get("/stats", response_model=DashboardStats)
 def dashboard_stats(db: Session = Depends(get_db), current_user=Depends(get_current_user)):
     # Redis 缓存命中直接返回
-    cached = get_json("dashboard:stats")
+    cached = get_json("dashboard:stats:v2")
     if cached is not None:
         return DashboardStats(**cached)
 
@@ -419,6 +419,29 @@ def dashboard_stats(db: Session = Depends(get_db), current_user=Depends(get_curr
         os_distribution=qax_os_dist,
     )
 
+    # ── 风险指标：椒图告警 / 未备份虚拟机 / 未安装椒图虚拟机 ──
+    qax_alert_count = db.query(func.count(QianXinAlert.id)).scalar() or 0
+    qax_alert_unhandled = db.query(func.count(QianXinAlert.id)).filter(
+        or_(QianXinAlert.deal_status == 0, QianXinAlert.deal_status.is_(None))
+    ).scalar() or 0
+    _dj_all = {r[0] for r in db.query(DingJiaBackupRecord.vm_name).filter(
+        DingJiaBackupRecord.vm_name.isnot(None), DingJiaBackupRecord.vm_name != ""
+    ).all()}
+    _qax_ip_all = set()
+    for ipv4, intra in db.query(QianXinServer.ipv4, QianXinServer.intranet_ip).all():
+        for field in (ipv4, intra):
+            for ip in (field or "").split(","):
+                if ip.strip():
+                    _qax_ip_all.add(ip.strip())
+    vm_unbacked_count = 0
+    vm_no_qax_count = 0
+    for vm_name, vm_ip in db.query(VMInventory.vm_name, VMInventory.ip_address).all():
+        if vm_name not in _dj_all:
+            vm_unbacked_count += 1
+        ips = [x.strip() for x in (vm_ip or "").split(",") if x.strip()]
+        if not any(ip in _qax_ip_all for ip in ips):
+            vm_no_qax_count += 1
+
     # ── 各数据源扫描次数 ──
     source_rows = db.query(
         ScanLog.source_type, func.count(ScanLog.id)
@@ -492,12 +515,16 @@ def dashboard_stats(db: Session = Depends(get_db), current_user=Depends(get_curr
         zdns=zdns,
         qax=qax,
         asset=asset,
+        qax_alert_count=qax_alert_count,
+        qax_alert_unhandled=qax_alert_unhandled,
+        vm_unbacked_count=vm_unbacked_count,
+        vm_no_qax_count=vm_no_qax_count,
         scan_by_source=scan_by_source,
         last_scan_total=last_scan_total,
         last_scan_success=last_scan_success,
         last_scan_failed=last_scan_failed,
     )
-    set_json("dashboard:stats", result.model_dump(), ttl=DASHBOARD_STATS_TTL)
+    set_json("dashboard:stats:v2", result.model_dump(), ttl=DASHBOARD_STATS_TTL)
     return result
 
 
@@ -529,11 +556,16 @@ def personal_dashboard(
     ).join(_AI, _AI.vm_name == VMInventory.vm_name).all()
     dj_vms = {r[0] for r in db.query(DingJiaBackupRecord.vm_name).filter(DingJiaBackupRecord.vm_name != "").all()}
     qax_ips = set()
-    for (ipv4, intra) in db.query(QianXinServer.ipv4, QianXinServer.intranet_ip).all():
+    qax_srv_by_ip: dict[str, set] = {}
+    for (srv_device_id, srv_uuid, ipv4, intra) in db.query(
+        QianXinServer.device_id, QianXinServer.machine_uuid, QianXinServer.ipv4, QianXinServer.intranet_ip
+    ).all():
         for field in (ipv4, intra):
             for ip in (field or "").split(","):
-                if ip.strip():
-                    qax_ips.add(ip.strip())
+                ip = ip.strip()
+                if ip:
+                    qax_ips.add(ip)
+                    qax_srv_by_ip.setdefault(ip, set()).add((srv_device_id, srv_uuid))
     vm_filtered = []
     for r in vm_rows:
         claimed = (r.claim_status or "") != "unlinked"
@@ -557,12 +589,27 @@ def personal_dashboard(
     vm_net_data = [{"name": k, "value": v} for k, v in net_cnt.items()]
     bk_cnt = {"已备份": 0, "未备份": 0}
     qax_cnt = {"已安装": 0, "未安装": 0}
+    vm_alert_pairs = set()
     for r in vm_filtered:
         bk_cnt["已备份" if r.vm_name in dj_vms else "未备份"] += 1
         ips = [x.strip() for x in (r.ip_address or "").split(",") if x.strip()]
-        qax_cnt["已安装" if any(ip in qax_ips for ip in ips) else "未安装"] += 1
+        installed = any(ip in qax_ips for ip in ips)
+        qax_cnt["已安装" if installed else "未安装"] += 1
+        for ip in ips:
+            if ip in qax_srv_by_ip:
+                vm_alert_pairs.update(qax_srv_by_ip[ip])
     vm_backup_data = [{"name": k, "value": v} for k, v in bk_cnt.items()]
     vm_qax_data = [{"name": k, "value": v} for k, v in qax_cnt.items()]
+    my_qax_alerts = 0
+    my_qax_alerts_unhandled = 0
+    if vm_alert_pairs:
+        conds = [and_(QianXinAlert.device_id == d, QianXinAlert.machine_uuid == m) for d, m in vm_alert_pairs]
+        for deal_status, cnt in db.query(QianXinAlert.deal_status, func.count(QianXinAlert.id)).filter(
+            or_(*conds)
+        ).group_by(QianXinAlert.deal_status).all():
+            my_qax_alerts += int(cnt or 0)
+            if deal_status == 0 or deal_status is None:
+                my_qax_alerts_unhandled += int(cnt or 0)
 
     # ── 域名（按数据范围）──
     dom_rows = db.query(_DI.domain_name, _DI.record_type, _DI.claim_status, _DI.owner_user_id, _DI.department_id).all()
@@ -600,11 +647,16 @@ def personal_dashboard(
         elif eff_scope == "all":
             ok = True
         else:
+            mgr = str(sr.manager_gh or "").strip()
             ok = (
-                sr.dept_id in depts
-                or gh_dept.get(str(sr.manager_gh or "")) in depts
-                or u_dept.get(sr.created_by) in depts
-                or u_dept.get(sr.claimed_by) in depts
+                (sr.dept_id in depts)
+                or (bool(mgr) and (gh_dept.get(mgr) in depts))
+                or (
+                    not mgr and (
+                        u_dept.get(sr.created_by) in depts
+                        or u_dept.get(sr.claimed_by) in depts
+                    )
+                )
             )
         if ok:
             sys_filtered.append(sr)
@@ -647,6 +699,10 @@ def personal_dashboard(
         "my_vms": my_vms, "my_domains": my_domains, "my_systems": my_systems,
         "my_djdj": my_djdj, "my_supply_chain": my_supply_chain,
         "my_subnets": my_subnets,
+        "my_qax_alerts": my_qax_alerts,
+        "my_qax_alerts_unhandled": my_qax_alerts_unhandled,
+        "my_vm_unbacked": bk_cnt["未备份"],
+        "my_vm_no_qax": qax_cnt["未安装"],
         "vm_power": vm_power_data, "vm_network": vm_net_data,
         "vm_backup": vm_backup_data, "vm_qax": vm_qax_data,
         "domain_rtype": domain_rtype_data, "domain_status": domain_status_data,
