@@ -101,6 +101,24 @@ docker-compose exec backend python seed.py
 # API 文档: http://localhost:8000/docs
 ```
 
+#### 远程生产部署（10.66.35.10）
+
+OmniView 已迁移部署到新服务器 `10.66.35.10`，**后续系统更新请直接部署到该服务器**（原 `202.118.208.9` 部署仅作历史/回退保留）：
+
+- 访问地址：`http://10.66.35.10:5173`（健康检查 `/health`）
+- 运行方式：SSH `appuser` + rootless Docker（`/u01/docker`），部署目录 `/u01/omniview`，Compose 配置 `docker-compose.prod.yml`，项目名 `omniview`
+- 当前版本 `1.22.4`，18 个容器（MySQL 8.0.40、Redis、backend、frontend、14 个 Worker），仅 frontend 发布宿主机端口 `5173`
+- 已从原服务器迁移全部数据（136 用户 / 453 单位 / 704 资产 / 704 虚拟机 / 616042 历史记录 / 63092 操作日志等）、自动备份文件、`secrets/local_remark.key` 和 `switchReader/config.json`
+- rootless 下 `.env` 需设置 `DOCKER_SOCK_PATH=/run/user/1000/docker.sock`（用于 backend 备份导出镜像访问 Docker socket）
+
+后续更新命令（项目根目录）：
+
+```bash
+./scripts/deploy-remote.sh --offline
+```
+
+脚本自动构建 `VERSION` 对应版本镜像、上传并重启服务，保留远程 `.env`、`data/`、`secrets/`、`switchReader/config.json` 与 MySQL 数据卷。详细部署记录、迁移步骤、备份与排障见 [DEPLOY.md](DEPLOY.md)。
+
 ### Worker 分布式运行机制
 
 #### 拓扑架构

@@ -201,6 +201,10 @@ def _fill_status(item: dict, db: Session):
     """根据资产类型和标识查询实时运行状态"""
     at = item["asset_type"]
     key = item["asset_key"]
+    # 默认状态：避免关联的资产在源端已删除/不存在时缺少 status 字段
+    item.setdefault("status", "unknown")
+    item.setdefault("status_label", "未找到")
+    item.setdefault("status_detail", "")
 
     if at == "domain":
         z = db.query(ZDNSDomainMap).filter(ZDNSDomainMap.domain_name == key).first()
@@ -259,6 +263,7 @@ def _fill_status(item: dict, db: Session):
                 item["qax_label"] = "无椒图"
             item["status_detail"] = f"{item.get('backup_label','')} | {item.get('qax_label','')}"
         else:
+            item["status"] = "unknown"
             item["asset_ip"] = ""
             item["status_label"] = "未找到"
             item["backup_status"] = "unknown"
@@ -287,6 +292,8 @@ def _fill_status(item: dict, db: Session):
             item["status_label"] = member.member_state
             item["asset_ip"] = member.member_ip or ""
         else:
+            item["status"] = "unknown"
+            item["status_label"] = "未找到"
             item["asset_ip"] = parts[1] if len(parts) >= 2 else ""
 
     elif at == "backup":
@@ -327,6 +334,8 @@ def _fill_status(item: dict, db: Session):
             item["status_label"] = "在线" if online else "离线"
             item["asset_ip"] = qax_ip or srv.ipv4 or ""
         else:
+            item["status"] = "unknown"
+            item["status_label"] = "未找到"
             item["asset_ip"] = ""
 
 

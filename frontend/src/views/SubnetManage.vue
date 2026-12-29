@@ -2,16 +2,16 @@
   <div class="page">
     <div class="page-header">
       <h2>地址段管理</h2>
-      <div style="display:flex;gap:8px">
-        <el-button v-if="!authStore.can('network_subnets','edit')" @click="openSubDialog">订阅管理</el-button>
-        <el-button type="primary" @click="openDialog()"><el-icon><Plus /></el-icon>添加地址段</el-button>
+      <div class="header-actions">
+        <el-button v-if="authStore.can('network_subnets','view')" :icon="Star" @click="openSubDialog">订阅管理</el-button>
+        <el-button v-if="authStore.can('network_subnets','edit')" type="primary" :icon="Plus" @click="openDialog()">添加地址段</el-button>
       </div>
     </div>
     <div class="filter-bar">
       <el-input v-model="search" placeholder="搜索名称/CIDR/网关" clearable style="width:220px" @keyup.enter="fetchSubnets" @clear="fetchSubnets">
         <template #append><el-button :icon="Search" @click="fetchSubnets"/></template>
       </el-input>
-      <el-select v-if="authStore.can('network_subnets','edit')" v-model="filterUser" placeholder="维护账号" clearable style="width:120px" @change="fetchSubnets">
+      <el-select v-if="authStore.can('network_subnets','view')" v-model="filterUser" placeholder="维护账号" clearable style="width:130px" @change="fetchSubnets">
         <el-option v-for="u in userOptions" :key="u.id" :label="u.name" :value="u.id"/>
       </el-select>
       <span style="color:#909399;font-size:13px;line-height:32px;white-space:nowrap">共 {{ total }} 条</span>
@@ -32,24 +32,23 @@
       <el-table-column prop="created_by_name" label="维护账号" width="110">
         <template #default="{ row }">
           <span>{{ row.created_by_name }}</span>
-          <el-tag v-if="!authStore.can('network_subnets','edit') && row.created_by !== authStore.user?.id" size="small" type="warning" style="margin-left:4px">订阅</el-tag>
+          <el-tag v-if="isSubscribedRow(row)" size="small" type="warning" style="margin-left:4px">订阅</el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="180" fixed="right">
+      <el-table-column label="操作" width="120" fixed="right">
         <template #default="{ row }">
-          <template v-if="authStore.can('network_subnets','edit') || row.created_by === authStore.user?.id || row.created_by == null">
-            <el-button size="small" @click="openDialog(row)">编辑</el-button>
-            <el-popconfirm title="确定删除此地址段？" @confirm="handleDelete(row.id)">
-              <template #reference><el-button size="small" type="danger">删除</el-button></template>
-            </el-popconfirm>
-          </template>
-          <template v-else-if="!authStore.can('network_subnets','edit')">
-            <el-tooltip :content="row.hidden ? '仪表盘隐藏中，点击展示' : '仪表盘可见，点击隐藏'">
-              <el-button size="small" @click="toggleSubShow(row)">
-                {{ row.hidden ? '— 隐藏' : '👁 展示' }}
-              </el-button>
+          <div v-if="authStore.can('network_subnets','view')" class="action-icons">
+            <el-tooltip v-if="canEditRow(row)" content="编辑" placement="top">
+              <el-button link type="primary" :icon="Edit" size="small" @click="openDialog(row)" />
             </el-tooltip>
-          </template>
+            <el-tooltip v-if="canDeleteRow(row)" content="删除" placement="top">
+              <el-button link type="danger" :icon="Delete" size="small" @click="handleDelete(row)" />
+            </el-tooltip>
+            <el-tooltip :content="row.hidden ? '仪表盘隐藏中，点击展示' : '仪表盘可见，点击隐藏'" placement="top">
+              <el-button link :type="row.hidden ? 'info' : 'success'" :icon="row.hidden ? Hide : View" size="small" @click="toggleSubShow(row)" />
+            </el-tooltip>
+          </div>
+          <span v-else style="color:#c0c4cc;font-size:12px">-</span>
         </template>
       </el-table-column>
     </el-table>
@@ -94,10 +93,14 @@
         <el-table-column prop="name" label="姓名" width="100" />
         <el-table-column prop="gh" label="工号" width="120" />
         <el-table-column prop="department_name" label="部门" min-width="140" show-overflow-tooltip />
-        <el-table-column label="操作" width="80">
+        <el-table-column label="操作" width="70" align="center">
           <template #default="{ row }">
-            <el-button v-if="!subMap[row.id]" type="success" size="small" @click="doSubscribe(row)">订阅</el-button>
-            <el-button v-else type="danger" size="small" plain @click="doUnsubscribe(row)">取消</el-button>
+            <el-tooltip v-if="!subMap[row.id]" content="订阅" placement="top">
+              <el-button link type="success" :icon="Plus" size="small" @click="doSubscribe(row)" />
+            </el-tooltip>
+            <el-tooltip v-else content="取消订阅" placement="top">
+              <el-button link type="danger" :icon="Delete" size="small" @click="doUnsubscribe(row)" />
+            </el-tooltip>
           </template>
         </el-table-column>
       </el-table>
@@ -113,8 +116,8 @@
 <script setup>
 import { ref, reactive, onMounted } from 'vue'
 import { useAuthStore } from '@/store/auth'
-import { ElMessage } from 'element-plus'
-import { Search, Plus } from '@element-plus/icons-vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { Search, Plus, Edit, Delete, View, Hide, Star } from '@element-plus/icons-vue'
 import api from '@/api'
 
 const authStore = useAuthStore()
@@ -134,6 +137,18 @@ const rules = {
 }
 
 function onSort({prop,order}){sortField.value=prop||'';sortOrder.value=order==='ascending'?'asc':'desc';fetchSubnets()}
+
+// 本人数据范围下：订阅他人的地址段仅可查看/隐藏展示，只有本人创建的数据可编辑、删除
+function isSubscribedRow(row) {
+  return authStore.dataScope('network_subnets') === 'self'
+    && row.created_by !== authStore.user?.id
+}
+function canEditRow(row) {
+  return authStore.can('network_subnets','edit') && !isSubscribedRow(row)
+}
+function canDeleteRow(row) {
+  return authStore.can('network_subnets','delete') && !isSubscribedRow(row)
+}
 
 async function fetchSubnets() {
   loading.value = true
@@ -168,6 +183,7 @@ function onCidrSelect(val) {
 
 function resetForm() { Object.assign(form, { subnet_cidr: '', name: '', gateway: '', vlan_id: null, description: '', is_managed: true }) }
 function openDialog(row) {
+  if (row ? !canEditRow(row) : !authStore.can('network_subnets','edit')) return
   resetForm(); loadRouteCidrs()
   if (row) { isEdit.value = true; editId.value = row.id; Object.assign(form, { subnet_cidr: row.subnet_cidr, name: row.name, gateway: row.gateway, vlan_id: row.vlan_id, description: row.description, is_managed: row.is_managed }) }
   else { isEdit.value = false; editId.value = null }
@@ -185,8 +201,21 @@ async function handleSubmit() {
   } catch {} finally { submitting.value = false }
 }
 
-async function handleDelete(id) {
-  try { await api.delete(`/subnets/${id}`); ElMessage.success('已删除'); fetchSubnets() } catch {}
+async function handleDelete(row) {
+  if (!canDeleteRow(row)) return
+  try {
+    await ElMessageBox.confirm(
+      `确定删除地址段「${row.name || row.subnet_cidr}」？此操作不可恢复。`,
+      '确认删除', { type: 'warning', confirmButtonText: '确定删除', cancelButtonText: '取消' }
+    )
+  } catch { return }
+  try {
+    await api.delete(`/subnets/${row.id}`)
+    ElMessage.success('已删除')
+    fetchSubnets()
+  } catch (e) {
+    ElMessage.error(e.response?.data?.detail || '删除失败')
+  }
 }
 
 // ── 订阅管理 ──
@@ -210,7 +239,7 @@ async function searchSubUser() {
   if (!q) return
   subSearching.value = true
   try {
-    const { data } = await api.get('/info-systems/staff-search', { params: { q } })
+    const { data } = await api.get('/subnets/users/search', { params: { q } })
     subSearchResults.value = (data.items || []).filter(u => u.id !== authStore.user?.id)
   } catch { subSearchResults.value = [] } finally { subSearching.value = false }
 }
@@ -241,11 +270,14 @@ async function toggleSubShow(row) {
   } catch { /* ignore */ }
 }
 
-onMounted(()=>{fetchSubnets();if(authStore.can('network_subnets','edit'))loadUsers()})
+onMounted(()=>{fetchSubnets(); if(authStore.can('network_subnets','view')) loadUsers()})
 </script>
 <style scoped>
 .page{padding:20px}
 .page-header{display:flex;justify-content:space-between;align-items:center;margin-bottom:14px}
 .page-header h2{margin:0;font-size:20px}
+.header-actions{display:flex;gap:8px;align-items:center}
 .filter-bar{margin-bottom:14px;display:flex;gap:8px;align-items:center}
+.action-icons{display:inline-flex;align-items:center;gap:4px}
+.action-icons .el-button{margin-left:0}
 </style>

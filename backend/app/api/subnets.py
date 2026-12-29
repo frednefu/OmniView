@@ -53,14 +53,20 @@ def _subnet_edit_creator_ids(db: Session, current_user, scope: str):
 
 @router.get("/creators")
 def get_subnet_creators(db: Session = Depends(get_db), current_user=Depends(get_current_user)):
-    """获取有地址段数据的用户列表（管理员用）。"""
-    if not _is_admin(current_user):
+    """获取当前数据范围内有地址段数据的用户列表（用于维护账号筛选）。"""
+    scope = get_data_scope(db, current_user, "network_subnets") or "self"
+    allowed = _subnet_view_creator_ids(db, current_user, scope)
+    q = db.query(Subnet.created_by).filter(Subnet.created_by.isnot(None)).distinct()
+    if allowed is not None:
+        q = q.filter(Subnet.created_by.in_(list(allowed) or [-1]))
+    creator_ids = {r[0] for r in q.all()}
+    if not creator_ids:
         return {"items": []}
-    rows = db.execute(text(
-        "SELECT DISTINCT s.created_by, u.name FROM subnets s "
-        "LEFT JOIN users u ON s.created_by = u.id WHERE s.created_by IS NOT NULL ORDER BY u.name"
-    )).fetchall()
-    return {"items": [{"id": r.created_by, "name": r.name or f"用户{r.created_by}"} for r in rows]}
+    from app.models.user import User
+    users = db.query(User).filter(User.id.in_(creator_ids)).all()
+    items = [{"id": u.id, "name": u.name or u.username or f"用户{u.id}"} for u in users]
+    items.sort(key=lambda x: x["name"])
+    return {"items": items}
 
 
 @router.get("/route-cidrs")
@@ -134,7 +140,14 @@ def unsubscribe_user(user_id: int, db: Session = Depends(get_db), current_user=D
 
 @router.put("/hidden/{subnet_id}")
 def toggle_subnet_hidden(subnet_id: int, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
-    """切换单条地址段的仪表盘展示/隐藏。"""
+    """切换单条地址段的仪表盘展示/隐藏（个人视图设置，查看权限即可）。"""
+    sn = db.query(Subnet).get(subnet_id)
+    if not sn:
+        raise HTTPException(status_code=404, detail="地址段不存在")
+    scope = get_data_scope(db, current_user, "network_subnets") or "self"
+    allowed = _subnet_view_creator_ids(db, current_user, scope)
+    if allowed is not None and sn.created_by not in allowed:
+        raise HTTPException(status_code=403, detail="无权操作该地址段")
     exist = db.query(SubnetHidden).filter(
         SubnetHidden.user_id == current_user.id,
         SubnetHidden.subnet_id == subnet_id,
@@ -147,6 +160,27 @@ def toggle_subnet_hidden(subnet_id: int, db: Session = Depends(get_db), current_
         db.add(SubnetHidden(user_id=current_user.id, subnet_id=subnet_id))
         db.commit()
         return {"message": "已隐藏", "hidden": True}
+
+
+@router.get("/users/search")
+def search_subnet_users(
+    q: str = Query("", max_length=64),
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    """订阅管理搜索用户（仅需地址段查看权限）。"""
+    kw = (q or "").strip()
+    if not kw:
+        return {"items": []}
+    from app.models.user import User
+    users = db.query(User).filter(
+        (User.name.contains(kw)) | (User.gh.contains(kw)) | (User.username.contains(kw))
+    ).limit(15).all()
+    return {"items": [{
+        "id": u.id, "name": u.name or u.username or "", "gh": u.gh or "",
+        "phone": u.phone or "", "mobile": u.mobile or "",
+        "department_name": u.department.dwmc if u.department else "",
+    } for u in users if u.id != current_user.id]}
 
 
 @router.get("/{subnet_id}", response_model=SubnetOut)
@@ -170,13 +204,14 @@ def list_subnets(page: int = Query(1, ge=1), size: int = Query(20, ge=1, le=100)
                  db: Session = Depends(get_db), current_user=Depends(get_current_user)):
     q = db.query(Subnet)
     scope = get_data_scope(db, current_user, "network_subnets") or "self"
-    if scope == "all":
-        if created_by:
+    allowed_creators = _subnet_view_creator_ids(db, current_user, scope)
+    if allowed_creators is not None:
+        q = q.filter(Subnet.created_by.in_(list(allowed_creators) or [-1]))
+    if created_by:
+        if allowed_creators is None or created_by in allowed_creators:
             q = q.filter(Subnet.created_by == created_by)
-    else:
-        allowed_creators = _subnet_view_creator_ids(db, current_user, scope)
-        q = q.filter(Subnet.created_by.in_(list(allowed_creators or set()) or [-1]))
-    # 管理员不传 created_by 时显示全部数据
+        else:
+            q = q.filter(Subnet.id < 0)
     if search:
         q = q.filter(Subnet.name.contains(search) | Subnet.subnet_cidr.contains(search) | Subnet.gateway.contains(search))
     total = q.count()

@@ -8,7 +8,7 @@ x-worker-base: &worker-base
   build:
     context: ./backend
     dockerfile: Dockerfile.worker
-  image: omniview-worker:${OMNIVIEW_VERSION:-1.22.3}
+  image: omniview-worker:${OMNIVIEW_VERSION:-1.22.4}
   restart: unless-stopped
   depends_on:
     mysql:
@@ -28,7 +28,7 @@ x-worker-env: &worker-env
   DATABASE_URL: ${DATABASE_URL}
   REDIS_URL: ${REDIS_URL}
   WORKER_TOKEN: ${WORKER_TOKEN}
-  OMNIVIEW_VERSION: ${OMNIVIEW_VERSION:-1.22.3}
+  OMNIVIEW_VERSION: ${OMNIVIEW_VERSION:-1.22.4}
   API_BASE_URL: http://backend:8000
   TZ: Asia/Shanghai
 
@@ -73,7 +73,7 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
-    image: omniview-backend:${OMNIVIEW_VERSION:-1.22.3}
+    image: omniview-backend:${OMNIVIEW_VERSION:-1.22.4}
     container_name: omniview-backend
     restart: unless-stopped
     depends_on:
@@ -89,7 +89,7 @@ services:
       JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
       JWT_EXPIRE_MINUTES: ${JWT_EXPIRE_MINUTES:-480}
       WORKER_TOKEN: ${WORKER_TOKEN}
-      OMNIVIEW_VERSION: ${OMNIVIEW_VERSION:-1.22.3}
+      OMNIVIEW_VERSION: ${OMNIVIEW_VERSION:-1.22.4}
       TZ: Asia/Shanghai
       # 虚拟机本地备注加密密钥（宿主机 /u01/omniview/secrets/local_remark.key，只读挂载）
       LOCAL_REMARK_KEY_FILE: /data/secrets/local_remark.key
@@ -98,7 +98,8 @@ services:
       - ./data/uploads:/app/uploads
       - ./data/backup:/data/backup
       - ./secrets:/data/secrets:ro
-      - /var/run/docker.sock:/var/run/docker.sock:ro
+      # Docker socket：rootful 默认 /var/run/docker.sock；rootless 在 .env 设置 DOCKER_SOCK_PATH=/run/user/1000/docker.sock
+      - ${DOCKER_SOCK_PATH:-/var/run/docker.sock}:/var/run/docker.sock:ro
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
       interval: 10s
@@ -243,7 +244,7 @@ services:
     build:
       context: ./frontend
       dockerfile: Dockerfile
-    image: omniview-frontend:${OMNIVIEW_VERSION:-1.22.3}
+    image: omniview-frontend:${OMNIVIEW_VERSION:-1.22.4}
     container_name: omniview-frontend
     restart: unless-stopped
     depends_on:

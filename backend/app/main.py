@@ -433,6 +433,11 @@ async def rbac_permission_middleware(request: Request, call_next):
                     elif method == "DELETE" and "/delete-image/" in path:
                         # 删除记录图片属于编辑操作，使用编辑权限
                         action = "edit"
+                    elif method in ("POST", "PUT", "DELETE") and (
+                        path.startswith("/api/subnets/hidden/") or path.startswith("/api/subnets/subscribe/")
+                    ):
+                        # 地址段个人订阅、仪表盘隐藏/展示属于个人视图设置，查看权限即可操作
+                        action = "view"
                     elif method == "DELETE" or (
                         method == "POST" and any(seg in path for seg in ("/batch-delete", "/delete", "/reset-all", "/clear-all"))
                     ):
