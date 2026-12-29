@@ -278,6 +278,12 @@ const routes = [
         meta: { title: 'DNS运维' },
       },
       {
+        path: 'sys/ops/security',
+        name: 'SecurityOps',
+        component: () => import('@/views/ops/SecurityOps.vue'),
+        meta: { title: '安全运维' },
+      },
+      {
         path: 'asset-profile',
         name: 'AssetProfile',
         component: () => import('@/views/AssetProfile.vue'),
@@ -356,6 +362,7 @@ const ROUTE_PERMISSIONS = {
   '/sys/scheduler': 'scheduler',
   '/sys/ops/f5': 'f5_ops',
   '/sys/ops/dns': 'dns_ops',
+  '/sys/ops/security': 'security_ops',
   '/search': 'asset_profile',
 }
 

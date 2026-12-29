@@ -342,6 +342,8 @@ def _resolve_permission_key(method: str, path: str):
         return "network_routes"
     if p.startswith("/subnets"):
         return "network_subnets"
+    if p.startswith("/ops/security"):
+        return "security_ops"
     if p.startswith("/ops/dns"):
         return "dns_ops"
     if p.startswith("/ops/f5"):

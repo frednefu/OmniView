@@ -26,6 +26,7 @@ PERMISSION_CATALOG = [
     {"key": "network_subnets", "name": "地址段信息", "group": "网络资产信息", "data_scoped": True},
     {"key": "f5_ops", "name": "F5运维", "group": "系统运维"},
     {"key": "dns_ops", "name": "DNS运维", "group": "系统运维"},
+    {"key": "security_ops", "name": "安全运维", "group": "系统运维"},
     {"key": "switches", "name": "交换机管理", "group": "集成管理", "data_scoped": False},
     {"key": "vcenters", "name": "vCenter管理", "group": "集成管理", "data_scoped": False},
     {"key": "f5", "name": "F5管理", "group": "集成管理"},
@@ -156,8 +157,8 @@ DEFAULT_ROLES = [
         "code": "security_admin", "name": "安全管理员", "description": "管理椒图主机安全与扫描监控", "sort_order": 28, "builtin": True,
         "perms": _perms(
             ["dashboard", "task_overview", "asset_profile", "monitor_overview", "monitor_link",
-             "assets", "info_systems", "qax", "scan_monitor", "scan_logs", "history", "operation_logs"],
-            edit_keys=["monitor_link", "qax"],
+             "assets", "info_systems", "qax", "security_ops", "scan_monitor", "scan_logs", "history", "operation_logs"],
+            edit_keys=["monitor_link", "qax", "security_ops"],
             delete_keys=["qax"],
             scope="all",
         ),
@@ -228,6 +229,29 @@ def seed_rbac(db: Session):
                     ).first()
                     if not exists:
                         db.add(RolePermission(role_id=role.id, permission_key="dns_ops", **_pdef))
+                db.add(SystemSetting(key=flag_key, value="1"))
+                db.commit()
+        except Exception:
+            db.rollback()
+        # 一次性迁移：新增「安全运维(security_ops)」菜单权限，补齐到系统管理员/安全管理员角色
+        try:
+            from app.models.system_setting import SystemSetting
+            flag_key = "rbac_migration_security_ops_v1"
+            if not db.query(SystemSetting).filter(SystemSetting.key == flag_key).first():
+                roles_map = {r.code: r for r in db.query(Role).all()}
+                for code, _pdef in (
+                    ("admin", dict(can_view=True, can_edit=True, can_delete=True, data_scope="all")),
+                    ("security_admin", dict(can_view=True, can_edit=True, can_delete=False, data_scope="all")),
+                ):
+                    role = roles_map.get(code)
+                    if not role:
+                        continue
+                    exists = db.query(RolePermission).filter(
+                        RolePermission.role_id == role.id,
+                        RolePermission.permission_key == "security_ops",
+                    ).first()
+                    if not exists:
+                        db.add(RolePermission(role_id=role.id, permission_key="security_ops", **_pdef))
                 db.add(SystemSetting(key=flag_key, value="1"))
                 db.commit()
         except Exception:
