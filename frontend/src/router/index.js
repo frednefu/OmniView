@@ -284,6 +284,12 @@ const routes = [
         meta: { title: '安全运维' },
       },
       {
+        path: 'sys/ops/alert-sms',
+        name: 'AlertSms',
+        component: () => import('@/views/ops/AlertSms.vue'),
+        meta: { title: '告警短信' },
+      },
+      {
         path: 'asset-profile',
         name: 'AssetProfile',
         component: () => import('@/views/AssetProfile.vue'),
@@ -363,6 +369,7 @@ const ROUTE_PERMISSIONS = {
   '/sys/ops/f5': 'f5_ops',
   '/sys/ops/dns': 'dns_ops',
   '/sys/ops/security': 'security_ops',
+  '/sys/ops/alert-sms': 'alert_sms',
   '/search': 'asset_profile',
 }
 

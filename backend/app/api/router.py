@@ -1,5 +1,5 @@
 from fastapi import APIRouter
-from app.api import auth, switches, results, scan_logs, dashboard, subnets, search, history, users, vcenters, f5, zdns, qax, asset_profile, workers, version, api_config, departments, staff, assets, asset_match, asset_claim, cas_auth, system, dingjia, info_systems, shared_links, operation_logs, backup, task_overview, task_personal, preferences, rbac, f5_ops, dns_ops, security_ops, system_monitor
+from app.api import auth, switches, results, scan_logs, dashboard, subnets, search, history, users, vcenters, f5, zdns, qax, asset_profile, workers, version, api_config, departments, staff, assets, asset_match, asset_claim, cas_auth, system, dingjia, info_systems, shared_links, operation_logs, backup, task_overview, task_personal, preferences, rbac, f5_ops, dns_ops, security_ops, alert_sms, system_monitor
 
 api_router = APIRouter(prefix="/api")
 api_router.include_router(auth.router)
@@ -24,6 +24,7 @@ api_router.include_router(rbac.router)
 api_router.include_router(f5_ops.router)
 api_router.include_router(dns_ops.router)
 api_router.include_router(security_ops.router)
+api_router.include_router(alert_sms.router)
 api_router.include_router(vcenters.router)
 api_router.include_router(f5.router)
 api_router.include_router(zdns.router)

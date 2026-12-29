@@ -102,6 +102,14 @@ async def lifespan(app: FastAPI):
     except Exception:
         pass
     _migrate_columns("qax_devices", [("last_alert_count", "INTEGER DEFAULT 0")])
+    # 告警短信发送事件/记录表
+    try:
+        from app.models.alert_sms import AlertSmsEvent, AlertSmsEventAlert, AlertSmsRecord
+        Base.metadata.create_all(bind=engine, tables=[
+            AlertSmsEvent.__table__, AlertSmsEventAlert.__table__, AlertSmsRecord.__table__,
+        ])
+    except Exception:
+        pass
     _migrate_columns("asset_inventory", [("local_remark", "TEXT")])
     # 资产关联唯一索引：防止同一系统重复关联同一资产（先清理历史重复）
     try:
@@ -344,6 +352,8 @@ def _resolve_permission_key(method: str, path: str):
         return "network_subnets"
     if p.startswith("/ops/security"):
         return "security_ops"
+    if p.startswith("/ops/alert-sms"):
+        return "alert_sms"
     if p.startswith("/ops/dns"):
         return "dns_ops"
     if p.startswith("/ops/f5"):

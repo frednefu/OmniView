@@ -196,6 +196,15 @@ def start_scheduler():
             replace_existing=True,
             misfire_grace_time=60,
         )
+    # 告警短信时段检查（每分钟检查是否有到达配置发送时段的未处理新告警）
+    if not scheduler.get_job("alert_sms_dispatch"):
+        scheduler.add_job(
+            _alert_sms_dispatch_job,
+            trigger=IntervalTrigger(minutes=1),
+            id="alert_sms_dispatch",
+            replace_existing=True,
+            misfire_grace_time=55,
+        )
 
     # 注册备份任务（CronTrigger）
     try:
@@ -710,7 +719,32 @@ _JOB_NAMES = {
     "asset_sync": "资产同步",
     "info_system_sync": "信息系统同步",
     "cleanup_expired_links": "清理过期外链",
+    "alert_sms_dispatch": "告警短信调度",
 }
+
+_alert_sms_dispatch_running = False
+
+
+def _alert_sms_dispatch_job():
+    """按配置的每日发送时段生成告警短信事件/记录，并在总开关开启时自动发送。"""
+    global _alert_sms_dispatch_running
+    if _alert_sms_dispatch_running:
+        return
+    _alert_sms_dispatch_running = True
+    db = None
+    try:
+        from app.database import SessionLocal
+        from app.services.alert_sms_service import process_scheduled_alert_sms
+        db = SessionLocal()
+        result = process_scheduled_alert_sms(db)
+        if result.get("created"):
+            logger.info("告警短信事件已生成 event_id=%s %s", result.get("event_id"), result.get("message"))
+    except Exception:
+        logger.exception("告警短信调度任务失败")
+    finally:
+        if db is not None:
+            db.close()
+        _alert_sms_dispatch_running = False
 
 
 def _job_label(job_id: str) -> str:

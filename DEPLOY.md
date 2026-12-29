@@ -145,7 +145,7 @@ gzip -dc backups/ipam-YYYY-MM-DD-HHMM.sql.gz | docker compose -f docker-compose.
 docker compose -f docker-compose.prod.yml restart backend
 ```
 
-`secrets/local_remark.key` 必须与数据库同时恢复，否则 `asset_inventory.local_remark` 无法解密。
+`secrets/local_remark.key` 必须与数据库同时恢复，否则 `asset_inventory.local_remark` 无法解密；告警短信的阿里云 AccessKey ID/Secret 也使用该本地密钥加密存入 `system_settings`，同样依赖此文件。
 
 ## 4. 安全与隔离说明
 
@@ -153,3 +153,4 @@ docker compose -f docker-compose.prod.yml restart backend
 - 仅 `frontend`（nginx）发布宿主机端口 `5173`，nginx 不能解析/访问 mysql、redis、worker；
 - 原服务器 `202.118.208.9` 的部署未做修改，保留作回退；确认新服务器稳定后再下线旧部署；
 - 新服务器同机还运行 SMSServiceConsole（`3000`）和 MeetingHub（`3001`），端口与 Compose 项目互相隔离。
+- 告警短信配置与发送记录：阿里云 AccessKey 使用 `secrets/local_remark.key` 加密存储；发送总开关默认关闭，只有开启后到达每日发送时段才会真实发送；关闭期间仍生成待发送记录，可在「系统运维 → 告警短信」中手动发送。

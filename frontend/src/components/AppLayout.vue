@@ -78,7 +78,7 @@
           </el-menu-item>
         </el-sub-menu>
 
-        <el-sub-menu v-if="can('f5_ops') || can('dns_ops') || can('security_ops')" index="/sys/ops">
+        <el-sub-menu v-if="can('f5_ops') || can('dns_ops') || can('security_ops') || can('alert_sms')" index="/sys/ops">
           <template #title>
             <el-icon><Setting /></el-icon>
             <span>系统运维</span>
@@ -94,6 +94,10 @@
           <el-menu-item v-if="can('security_ops')" index="/sys/ops/security">
             <el-icon><Warning /></el-icon>
             <span>安全运维</span>
+          </el-menu-item>
+          <el-menu-item v-if="can('alert_sms')" index="/sys/ops/alert-sms">
+            <el-icon><Message /></el-icon>
+            <span>告警短信</span>
           </el-menu-item>
         </el-sub-menu>
 
@@ -379,6 +383,7 @@ const pageTitle = computed(() => {
     '/sys/ops/f5': 'F5运维',
     '/sys/ops/dns': 'DNS运维',
     '/sys/ops/security': '安全运维',
+    '/sys/ops/alert-sms': '告警短信',
     '/monitor/overview': '监控总览',
     '/monitor/link': '资产关联',
   }

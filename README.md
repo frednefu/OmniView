@@ -333,6 +333,23 @@ npm run dev
 
 详细生成方法、权限与运维注意事项见 `docs/本地备注加密配置说明.md`。
 
+### 告警短信通知（阿里云短信）
+
+在「系统管理 → 系统配置」的「告警短信通知（阿里云短信）」卡片中配置必要信息：
+- AccessKey ID / AccessKey Secret（具备阿里云短信 `SendSms` 权限；Secret 加密保存，接口不回传明文）
+- 短信签名 SignName（需与模板关联并在阿里云审核通过）
+- 模板 Code：默认 `SMS_512842566`（可修改）
+- 模板内容：默认 `管理员${user}您好，您管理的${vm}服务器，收到告警信息：${text}。请尽快处理，详细信息请登录信息资产管理系统查看。`，可在「系统配置」或「告警短信 → 发送规则」中直接编辑并保存（需包含 `${user}`、`${vm}`、`${text}` 变量，兼容旧变量 `${name}`，内容需与阿里云审核通过的模板一致）
+- Endpoint（默认 `dysmsapi.aliyuncs.com`）、RegionId（默认 `cn-hangzhou`），并支持发送测试短信
+
+「系统运维 → 告警短信」页面（RBAC 权限 key：`alert_sms`）提供：
+- 发送规则：自动发送总开关（默认关闭）、每日发送次数（1-24）、发送时段、发送部门范围（不选表示全校，选上级自动包含下级）、是否发送给关联信息系统管理员/虚拟机与信息系统负责人；
+- 发送事件与发送记录：每个发送时段汇总新增未处置告警，同一接收人同一时段仅生成一条记录；同一告警进入事件后不会重复生成；短信内容仅包含数量与风险等级摘要，不包含具体告警详情；
+- 总开关关闭或短信配置不完整时仍会生成待发送记录（状态为“待发送”），可在发送记录或事件收件人中点击“手动发送”；已发送记录不可重复发送；未配置有效手机号的接收人记录标记为“已跳过”；
+- 接收人手机号优先取账号「移动电话」，其次「办公电话」。
+
+凭据使用服务器本地 Fernet 密钥加密后存入 `system_settings`（`alert_sms_access_key_id_enc`、`alert_sms_access_key_secret_enc`），复用本地备注密钥文件 `/u01/omniview/secrets/local_remark.key`（容器内 `/data/secrets/local_remark.key`，环境变量 `LOCAL_REMARK_KEY_FILE`）。该密钥文件必须与数据库同时备份/恢复，否则已保存的短信 AccessKey 无法解密。发送事件/记录表 `alert_sms_events`、`alert_sms_event_alerts`、`alert_sms_records` 由后端启动时自动创建。
+
 ### 项目结构
 
 ```
@@ -503,6 +520,13 @@ npm run dev
 | POST | /api/backup/test-ftp | 测试 FTP 连接 |
 | GET | /api/backup/local-files | 浏览本地目录 |
 | GET | /api/task-overview | 待办任务概览（角色自适应聚合统计） |
+| GET/PUT | /api/system/alert-sms/config | 告警短信配置（阿里云 AccessKey/签名/模板，管理员；凭据加密存储） |
+| POST | /api/system/alert-sms/test | 发送测试短信（管理员） |
+| GET | /api/ops/alert-sms/overview | 告警短信概览（数量、规则、短信配置状态） |
+| GET/PUT | /api/ops/alert-sms/rules | 告警短信发送规则（开关/每日次数/时段/部门范围/接收人范围） |
+| GET | /api/ops/alert-sms/events | 告警短信发送事件列表/详情 |
+| GET | /api/ops/alert-sms/records | 告警短信发送记录（分页/筛选/搜索） |
+| POST | /api/ops/alert-sms/records/{id}/send | 手动发送指定告警短信记录（已发送不可重复发送） |
 
 ### 交换机配置
 

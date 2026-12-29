@@ -52,14 +52,25 @@ def _load_fernet() -> Fernet:
         return fernet
 
 
-def encrypt_remark(plain: str | None) -> str | None:
-    """加密备注明文，空内容返回 None（不保存密文）。"""
-    if plain is None:
-        return None
-    if plain == "":
+def encrypt_secret(plain: str | None) -> str | None:
+    """使用同一本地密钥加密通用敏感配置（如短信 AccessKey），空内容返回 None。"""
+    if plain is None or plain == "":
         return None
     fernet = _load_fernet()
     return fernet.encrypt(plain.encode("utf-8")).decode("ascii")
+
+
+def decrypt_secret(token: str | None) -> str:
+    """解密通用敏感配置；空内容返回空字符串，密文/密钥异常时抛出异常由调用方处理。"""
+    if not token:
+        return ""
+    fernet = _load_fernet()
+    return fernet.decrypt(token.encode("ascii")).decode("utf-8")
+
+
+def encrypt_remark(plain: str | None) -> str | None:
+    """加密备注明文，空内容返回 None（不保存密文）。"""
+    return encrypt_secret(plain)
 
 
 def decrypt_remark(token: str | None) -> str:
