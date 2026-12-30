@@ -290,6 +290,12 @@ const routes = [
         meta: { title: '告警短信' },
       },
       {
+        path: 'sys/ops/backup',
+        name: 'BackupOps',
+        component: () => import('@/views/ops/BackupOps.vue'),
+        meta: { title: '备份运维' },
+      },
+      {
         path: 'asset-profile',
         name: 'AssetProfile',
         component: () => import('@/views/AssetProfile.vue'),
@@ -370,6 +376,7 @@ const ROUTE_PERMISSIONS = {
   '/sys/ops/dns': 'dns_ops',
   '/sys/ops/security': 'security_ops',
   '/sys/ops/alert-sms': 'alert_sms',
+  '/sys/ops/backup': 'backup_ops',
   '/search': 'asset_profile',
 }
 

@@ -354,6 +354,8 @@ def _resolve_permission_key(method: str, path: str):
         return "security_ops"
     if p.startswith("/ops/alert-sms"):
         return "alert_sms"
+    if p.startswith("/ops/backup"):
+        return "backup_ops"
     if p.startswith("/ops/dns"):
         return "dns_ops"
     if p.startswith("/ops/f5"):

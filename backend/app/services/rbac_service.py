@@ -28,6 +28,7 @@ PERMISSION_CATALOG = [
     {"key": "dns_ops", "name": "DNS运维", "group": "系统运维"},
     {"key": "security_ops", "name": "安全运维", "group": "系统运维"},
     {"key": "alert_sms", "name": "告警短信", "group": "系统运维", "data_scoped": False},
+    {"key": "backup_ops", "name": "备份运维", "group": "系统运维", "data_scoped": False},
     {"key": "switches", "name": "交换机管理", "group": "集成管理", "data_scoped": False},
     {"key": "vcenters", "name": "vCenter管理", "group": "集成管理", "data_scoped": False},
     {"key": "f5", "name": "F5管理", "group": "集成管理"},
@@ -168,8 +169,8 @@ DEFAULT_ROLES = [
         "code": "backup_admin", "name": "备份管理员", "description": "管理鼎甲备份与系统备份", "sort_order": 30, "builtin": True,
         "perms": _perms(
             ["dashboard", "task_overview", "asset_profile", "monitor_overview", "monitor_link",
-             "assets", "info_systems", "dingjia", "system_backup", "history"],
-            edit_keys=["monitor_link", "dingjia", "system_backup"],
+             "assets", "info_systems", "dingjia", "backup_ops", "system_backup", "history"],
+            edit_keys=["monitor_link", "dingjia", "backup_ops", "system_backup"],
             delete_keys=["dingjia", "system_backup"],
             scope="all",
         ),
@@ -276,6 +277,29 @@ def seed_rbac(db: Session):
                     ).first()
                     if not exists:
                         db.add(RolePermission(role_id=role.id, permission_key="alert_sms", **_pdef))
+                db.add(SystemSetting(key=flag_key, value="1"))
+                db.commit()
+        except Exception:
+            db.rollback()
+        # 一次性迁移：新增「备份运维(backup_ops)」菜单权限，补齐到系统管理员/备份管理员角色
+        try:
+            from app.models.system_setting import SystemSetting
+            flag_key = "rbac_migration_backup_ops_v1"
+            if not db.query(SystemSetting).filter(SystemSetting.key == flag_key).first():
+                roles_map = {r.code: r for r in db.query(Role).all()}
+                for code, _pdef in (
+                    ("admin", dict(can_view=True, can_edit=True, can_delete=True, data_scope="all")),
+                    ("backup_admin", dict(can_view=True, can_edit=True, can_delete=False, data_scope="all")),
+                ):
+                    role = roles_map.get(code)
+                    if not role:
+                        continue
+                    exists = db.query(RolePermission).filter(
+                        RolePermission.role_id == role.id,
+                        RolePermission.permission_key == "backup_ops",
+                    ).first()
+                    if not exists:
+                        db.add(RolePermission(role_id=role.id, permission_key="backup_ops", **_pdef))
                 db.add(SystemSetting(key=flag_key, value="1"))
                 db.commit()
         except Exception:
