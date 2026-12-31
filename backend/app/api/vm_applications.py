@@ -30,6 +30,7 @@ from app.services.vm_application_service import (
     list_my_backup_requests,
     list_my_vm_applications,
     list_ops_applications,
+    resubmit_vm_application,
     save_vm_apply_config,
     send_application_to_hall,
     update_application_status,
@@ -119,6 +120,23 @@ def submit_vm_application(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return {"message": "虚拟机申请已提交", "application": app}
+
+
+@router.put("/vm/{app_id}")
+def update_and_resubmit_vm_application(
+    app_id: int,
+    body: dict,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    """被驳回的虚拟机申请修改信息后重新提交。"""
+    try:
+        app = resubmit_vm_application(db, current_user, app_id, body or {})
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"message": "申请已修改并重新提交", "application": app}
 
 
 @router.get("/vm/{app_id}")

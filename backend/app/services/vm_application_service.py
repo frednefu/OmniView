@@ -338,21 +338,21 @@ def _resolve_supply_chain(db: Session, body: dict) -> dict:
             contact = db.query(SupplyChainContact).filter(SupplyChainContact.id == int(contact_id)).first()
         except (TypeError, ValueError):
             contact = None
-        if not contact:
-            raise ValueError("供应链联系人不存在")
-        company = db.query(SupplyChain).filter(SupplyChain.id == contact.supply_chain_id).first()
-        if not company:
-            company = db.query(SupplyChain).filter(SupplyChain.company_name == contact.company_name).first()
-        if not company:
-            raise ValueError("供应链单位不存在")
-        return {
-            "company": company,
-            "contact": contact,
-            "vendor_name": company.company_name,
-            "vendor_contact": contact.contact_name,
-            "vendor_phone": contact.contact_phone or "",
-            "filer_name": contact.filer_name or "",
-        }
+        if contact:
+            company = db.query(SupplyChain).filter(SupplyChain.id == contact.supply_chain_id).first()
+            if not company:
+                company = db.query(SupplyChain).filter(SupplyChain.company_name == contact.company_name).first()
+            if not company:
+                raise ValueError("供应链单位不存在")
+            return {
+                "company": company,
+                "contact": contact,
+                "vendor_name": company.company_name,
+                "vendor_contact": contact.contact_name,
+                "vendor_phone": contact.contact_phone or "",
+                "filer_name": contact.filer_name or "",
+            }
+        # 原联系人可能因供应链维护编辑/替换而被删除，继续按单位 + 联系人信息重新匹配，避免直接报错
     if company_id:
         try:
             company = db.query(SupplyChain).filter(SupplyChain.id == int(company_id)).first()
@@ -362,26 +362,60 @@ def _resolve_supply_chain(db: Session, body: dict) -> dict:
         company = db.query(SupplyChain).filter(SupplyChain.company_name == vendor_name).first()
     if company is None:
         return None
-    if not vendor_contact:
-        vendor_contact = company.security_contact or ""
-    if not vendor_phone:
-        vendor_phone = company.security_phone or ""
-    # 若公司已有子表联系人但未指定，使用第一条（申请流程前端会传 contact_id）
-    contact = db.query(SupplyChainContact).filter(
+    children = db.query(SupplyChainContact).filter(
         SupplyChainContact.supply_chain_id == company.id
-    ).order_by(SupplyChainContact.id.asc()).first()
-    if contact and not vendor_contact:
-        vendor_contact = contact.contact_name or ""
-        vendor_phone = contact.contact_phone or vendor_phone
+    ).order_by(SupplyChainContact.id.asc()).all()
+    matched = None
+    if vendor_contact:
+        matched = next(
+            (c for c in children if (c.contact_name or "") == vendor_contact
+             and (not vendor_phone or (c.contact_phone or "") == vendor_phone)), None
+        )
+        if matched is None:
+            matched = next((c for c in children if (c.contact_name or "") == vendor_contact), None)
+    if matched is not None:
+        return {
+            "company": company,
+            "contact": matched,
+            "vendor_name": company.company_name,
+            "vendor_contact": matched.contact_name or vendor_contact,
+            "vendor_phone": matched.contact_phone or vendor_phone or "",
+            "filer_name": matched.filer_name or "",
+        }
+    # 无子表联系人或原联系人已变更：兼容历史主联系人
+    legacy_contact = (company.security_contact or "").strip()
+    legacy_phone = (company.security_phone or "").strip()
+    if vendor_contact and legacy_contact and vendor_contact == legacy_contact:
+        return {
+            "company": company,
+            "contact": None,
+            "vendor_name": company.company_name,
+            "vendor_contact": legacy_contact,
+            "vendor_phone": vendor_phone or legacy_phone,
+            "filer_name": "",
+        }
+    if not vendor_contact:
+        if children:
+            first = children[0]
+            return {
+                "company": company,
+                "contact": first,
+                "vendor_name": company.company_name,
+                "vendor_contact": first.contact_name or "",
+                "vendor_phone": first.contact_phone or "",
+                "filer_name": first.filer_name or "",
+            }
+        vendor_contact = legacy_contact
+        vendor_phone = vendor_phone or legacy_phone
     if not vendor_contact:
         raise ValueError("请选择或填写供应链联系人")
     return {
         "company": company,
-        "contact": contact,
+        "contact": None,
         "vendor_name": company.company_name,
         "vendor_contact": vendor_contact,
         "vendor_phone": vendor_phone or "",
-        "filer_name": (contact.filer_name if contact else "") or "",
+        "filer_name": "",
     }
 
 
@@ -613,7 +647,7 @@ def get_apply_vm_url(db: Session) -> str:
 
 # ── 发起申请 / 我的申请 ──
 
-def create_vm_application(db: Session, user: User, body: dict) -> dict:
+def _validate_vm_application_payload(db: Session, user: User, body: dict) -> dict:
     cfg = get_vm_apply_config(db)
     purpose = str(body.get("purpose") or "").strip()
     if not purpose:
@@ -703,12 +737,26 @@ def create_vm_application(db: Session, user: User, body: dict) -> dict:
     if os_name not in cfg["os_options"]:
         raise ValueError("操作系统不在可选范围内")
 
-    dept = db.query(Department).get(user.department_id) if user.department_id else None
-    ts = datetime.now().strftime("%Y%m%d%H%M%S")
-    app_no = f"VMAPP-{ts}-{uuid.uuid4().hex[:4].upper()}"
-    while db.query(VMApplication).filter(VMApplication.application_no == app_no).first():
-        app_no = f"VMAPP-{ts}-{uuid.uuid4().hex[:4].upper()}"
+    return {
+        "purpose": purpose,
+        "system": system,
+        "company": company,
+        "sc": sc,
+        "vendor_name": vendor_name,
+        "vendor_contact": vendor_contact,
+        "vendor_phone": vendor_phone,
+        "vm_role": vm_role,
+        "cpu_cores": cpu_cores,
+        "memory_gb": memory_gb,
+        "storage": storage,
+        "os_name": os_name,
+    }
 
+
+def _snapshot_values(vals: dict) -> tuple[dict, dict]:
+    system = vals["system"]
+    company = vals["company"]
+    sc = vals["sc"]
     system_snapshot = {
         "id": system.id,
         "system_name": system.system_name or "",
@@ -722,12 +770,27 @@ def create_vm_application(db: Session, user: User, body: dict) -> dict:
     }
     sc_snapshot = {
         "company_id": company.id if company else None,
-        "company_name": vendor_name,
+        "company_name": vals["vendor_name"],
         "contact_id": sc["contact"].id if sc.get("contact") else None,
-        "contact_name": vendor_contact,
-        "contact_phone": vendor_phone,
+        "contact_name": vals["vendor_contact"],
+        "contact_phone": vals["vendor_phone"],
         "filer_name": sc.get("filer_name") or "",
     }
+    return system_snapshot, sc_snapshot
+
+
+def create_vm_application(db: Session, user: User, body: dict) -> dict:
+    vals = _validate_vm_application_payload(db, user, body)
+    purpose = vals["purpose"]
+    system = vals["system"]
+    company = vals["company"]
+    sc = vals["sc"]
+    system_snapshot, sc_snapshot = _snapshot_values(vals)
+    dept = db.query(Department).get(user.department_id) if user.department_id else None
+    ts = datetime.now().strftime("%Y%m%d%H%M%S")
+    app_no = f"VMAPP-{ts}-{uuid.uuid4().hex[:4].upper()}"
+    while db.query(VMApplication).filter(VMApplication.application_no == app_no).first():
+        app_no = f"VMAPP-{ts}-{uuid.uuid4().hex[:4].upper()}"
     hall_payload = {
         "application_no": app_no,
         "applicant": {"id": user.id, "name": user.name or user.username or "", "gh": user.gh or "",
@@ -735,11 +798,11 @@ def create_vm_application(db: Session, user: User, body: dict) -> dict:
         "purpose": purpose,
         "system": system_snapshot,
         "supply_chain": sc_snapshot,
-        "vm_role": vm_role,
-        "cpu_cores": cpu_cores,
-        "memory_gb": memory_gb,
-        "storage": storage,
-        "os_name": os_name,
+        "vm_role": vals["vm_role"],
+        "cpu_cores": vals["cpu_cores"],
+        "memory_gb": vals["memory_gb"],
+        "storage": vals["storage"],
+        "os_name": vals["os_name"],
     }
     app = VMApplication(
         application_no=app_no,
@@ -756,15 +819,15 @@ def create_vm_application(db: Session, user: User, body: dict) -> dict:
         system_snapshot=json.dumps(system_snapshot, ensure_ascii=False),
         supply_chain_id=company.id if company else None,
         supply_chain_contact_id=sc["contact"].id if sc.get("contact") else None,
-        vendor_name=vendor_name,
-        vendor_contact=vendor_contact,
-        vendor_phone=vendor_phone,
+        vendor_name=vals["vendor_name"],
+        vendor_contact=vals["vendor_contact"],
+        vendor_phone=vals["vendor_phone"],
         supply_chain_snapshot=json.dumps(sc_snapshot, ensure_ascii=False),
-        vm_role=vm_role,
-        cpu_cores=cpu_cores,
-        memory_gb=memory_gb,
-        storage_json=json.dumps(storage, ensure_ascii=False),
-        os_name=os_name,
+        vm_role=vals["vm_role"],
+        cpu_cores=vals["cpu_cores"],
+        memory_gb=vals["memory_gb"],
+        storage_json=json.dumps(vals["storage"], ensure_ascii=False),
+        os_name=vals["os_name"],
         status="submitted",
         status_note="申请已发起，等待发送至办事大厅",
         hall_url=get_apply_vm_url(db),
@@ -773,6 +836,67 @@ def create_vm_application(db: Session, user: User, body: dict) -> dict:
     db.add(app)
     db.flush()
     _add_log(db, app, "submitted", "发起申请", "用户提交虚拟机申请信息", user.id, user.name or user.username or "")
+    db.commit()
+    db.refresh(app)
+    return serialize_application(app, include_logs=True)
+
+
+def resubmit_vm_application(db: Session, user: User, app_id: int, body: dict) -> dict:
+    """被驳回的虚拟机申请修改信息后重新提交。"""
+    app = db.query(VMApplication).filter(VMApplication.id == app_id).first()
+    scope = get_data_scope(db, user, "my_applications") or "self"
+    if not app or not _application_visible(db, user, app, scope):
+        raise LookupError("申请不存在或无权操作")
+    if (app.status or "") != "rejected":
+        raise ValueError("只有已驳回的申请可以修改后重新提交")
+    vals = _validate_vm_application_payload(db, user, body)
+    system = vals["system"]
+    company = vals["company"]
+    sc = vals["sc"]
+    system_snapshot, sc_snapshot = _snapshot_values(vals)
+    app.purpose = vals["purpose"]
+    app.system_id = system.id
+    app.system_name = system.system_name or ""
+    app.system_newly_created = "1" if system.source_type == "虚拟机申请" else "0"
+    app.system_snapshot = json.dumps(system_snapshot, ensure_ascii=False)
+    app.supply_chain_id = company.id if company else None
+    app.supply_chain_contact_id = sc["contact"].id if sc.get("contact") else None
+    app.vendor_name = vals["vendor_name"]
+    app.vendor_contact = vals["vendor_contact"]
+    app.vendor_phone = vals["vendor_phone"]
+    app.supply_chain_snapshot = json.dumps(sc_snapshot, ensure_ascii=False)
+    app.vm_role = vals["vm_role"]
+    app.cpu_cores = vals["cpu_cores"]
+    app.memory_gb = vals["memory_gb"]
+    app.storage_json = json.dumps(vals["storage"], ensure_ascii=False)
+    app.os_name = vals["os_name"]
+    app.status = "submitted"
+    app.status_note = "申请已驳回后修改并重新提交，等待发送至办事大厅"
+    app.hall_url = get_apply_vm_url(db)
+    app.hall_sent_at = None
+    app.hall_created_at = None
+    app.approved_at = None
+    app.rejected_at = None
+    app.completed_at = None
+    hall_payload = {
+        "application_no": app.application_no,
+        "applicant": {
+            "id": app.applicant_id, "name": app.applicant_name or "",
+            "gh": app.applicant_gh or "", "phone": app.applicant_phone or "",
+            "dept": app.applicant_dept_name or "",
+        },
+        "purpose": app.purpose,
+        "system": system_snapshot,
+        "supply_chain": sc_snapshot,
+        "vm_role": app.vm_role,
+        "cpu_cores": app.cpu_cores,
+        "memory_gb": app.memory_gb,
+        "storage": vals["storage"],
+        "os_name": app.os_name,
+    }
+    app.hall_payload = json.dumps(hall_payload, ensure_ascii=False)
+    _add_log(db, app, "submitted", "修改并重新提交", "申请人修改被驳回申请的信息后重新提交",
+             user.id, user.name or user.username or "")
     db.commit()
     db.refresh(app)
     return serialize_application(app, include_logs=True)
@@ -885,7 +1009,7 @@ def delete_vm_application(db: Session, user: User, app_id: int) -> dict:
     scope = get_data_scope(db, user, "my_applications") or "self"
     if not app or not _application_visible(db, user, app, scope):
         raise LookupError("申请不存在或无权操作")
-    if (app.status or "submitted") not in ("submitted", "withdrawn"):
+    if (app.status or "submitted") not in ("submitted", "withdrawn", "rejected"):
         raise ValueError("申请已进入办事大厅或后续办理流程，不能删除")
     no = app.application_no
     db.delete(app)

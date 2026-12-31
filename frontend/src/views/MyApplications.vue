@@ -79,12 +79,13 @@
                 <div v-if="row.assigned_at" class="sub-line">已认领 · {{ formatTs(row.assigned_at) }}</div>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="248" fixed="right" align="center">
+            <el-table-column label="操作" width="320" fixed="right" align="center">
               <template #default="{ row }">
                 <el-button link type="primary" size="small" :icon="View" @click="openDetail(row)">详情</el-button>
                 <el-button v-if="row.status === 'submitted'" link type="warning" size="small" :icon="Promotion" @click="sendHall(row)">发送办事大厅</el-button>
                 <el-button v-if="canEdit && row.status === 'submitted'" link type="info" size="small" :icon="RefreshLeft" @click="withdrawApp(row)">撤销</el-button>
-                <el-button v-if="canEdit && ['submitted', 'withdrawn'].includes(row.status)" link type="danger" size="small" :icon="Delete" @click="deleteApp(row)">删除</el-button>
+                <el-button v-if="canEdit && row.status === 'rejected'" link type="primary" size="small" :icon="Edit" @click="resubmitApp(row)">修改重提</el-button>
+                <el-button v-if="canEdit && ['submitted', 'withdrawn', 'rejected'].includes(row.status)" link type="danger" size="small" :icon="Delete" @click="deleteApp(row)">删除</el-button>
               </template>
             </el-table-column>
           </el-table>
@@ -140,7 +141,8 @@
           <div class="detail-actions">
             <el-button v-if="detail.app.status === 'submitted'" type="warning" :icon="Promotion" :loading="detail.sending" @click="sendHall(detail.app, true)">发送到办事大厅</el-button>
             <el-button v-if="canEdit && detail.app.status === 'submitted'" type="info" plain :icon="RefreshLeft" @click="withdrawApp(detail.app, true)">撤销申请</el-button>
-            <el-button v-if="canEdit && ['submitted', 'withdrawn'].includes(detail.app.status)" type="danger" plain :icon="Delete" @click="deleteApp(detail.app, true)">删除申请</el-button>
+            <el-button v-if="canEdit && detail.app.status === 'rejected'" type="primary" :icon="Edit" @click="resubmitApp(detail.app, true)">修改并重新提交</el-button>
+            <el-button v-if="canEdit && ['submitted', 'withdrawn', 'rejected'].includes(detail.app.status)" type="danger" plain :icon="Delete" @click="deleteApp(detail.app, true)">删除申请</el-button>
             <el-button v-if="detail.app.hall_url" :icon="Link" @click="openHall(detail.app.hall_url)">打开办事大厅入口</el-button>
             <el-button v-if="detail.app.vm_name" type="primary" :icon="Monitor" @click="goVm(detail.app.vm_name)">查看虚拟机</el-button>
           </div>
@@ -211,7 +213,7 @@
 import { ref, reactive, computed, onMounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus, Refresh, Search, View, Promotion, Link, Monitor, RefreshLeft, Delete } from '@element-plus/icons-vue'
+import { Plus, Refresh, Search, View, Promotion, Link, Monitor, RefreshLeft, Delete, Edit } from '@element-plus/icons-vue'
 import api from '@/api'
 import { useAuthStore } from '@/store/auth'
 
@@ -318,6 +320,10 @@ async function withdrawApp(row, fromDetail = false) {
   } catch (e) {
     ElMessage.error(errText(e, '撤销申请失败'))
   }
+}
+function resubmitApp(row) {
+  detail.visible = false
+  router.push({ path: '/my-applications/vm-apply', query: { edit_id: row.id } })
 }
 async function deleteApp(row, fromDetail = false) {
   try {

@@ -4,14 +4,16 @@
       <div class="header-left">
         <el-button text @click="router.push('/my-applications')"><el-icon><ArrowLeft /></el-icon></el-button>
         <div>
-          <h2>发起虚拟机申请</h2>
-          <p class="page-desc">按步骤填写虚拟机用途、业务系统与供应链信息、虚拟机配置，提交后进入我的申请并推送办事大厅</p>
+          <h2>{{ isEdit ? '修改并重新提交虚拟机申请' : '发起虚拟机申请' }}</h2>
+          <p class="page-desc">{{ isEdit ? '修改被驳回的申请信息后重新提交，提交后将重新进入待发送办事大厅状态' : '按步骤填写虚拟机用途、业务系统与供应链信息、虚拟机配置，提交后进入我的申请并推送办事大厅' }}</p>
         </div>
       </div>
     </div>
 
     <div class="apply-card" v-loading="loadingOptions">
-      <el-alert type="info" :closable="false" show-icon class="guide-alert"
+      <el-alert v-if="isEdit && editOriginal" type="error" :closable="false" show-icon class="guide-alert"
+        :title="`该申请已被驳回：${editOriginal.status_note || '请修改申请信息后重新提交'}。您可修改下方全部申请信息后重新提交。`" />
+      <el-alert v-else type="info" :closable="false" show-icon class="guide-alert"
         title="申请须知：请先明确虚拟机运行的业务系统及供应链联系人信息；业务系统仅可选择本部门系统，如不在列表中可现场添加新系统及供应链信息。虚拟机参数可选项由系统运维统一配置。" />
 
       <el-steps :active="step" finish-status="success" align-center class="apply-steps">
@@ -188,15 +190,15 @@
       <div class="step-actions">
         <el-button v-if="step > 0" @click="step--">上一步</el-button>
         <el-button v-if="step < 2" type="primary" @click="nextStep">下一步</el-button>
-        <el-button v-else type="primary" :loading="submitting" @click="submitApplication">提交申请</el-button>
+        <el-button v-else type="primary" :loading="submitting" @click="submitApplication">{{ isEdit ? '重新提交申请' : '提交申请' }}</el-button>
         <el-button @click="router.push('/my-applications')">返回我的申请</el-button>
       </div>
     </div>
 
     <!-- 提交结果 -->
-    <el-dialog v-model="result.visible" title="虚拟机申请已提交" width="600px" :close-on-click-modal="false" destroy-on-close>
+    <el-dialog v-model="result.visible" :title="isEdit ? '虚拟机申请已重新提交' : '虚拟机申请已提交'" width="600px" :close-on-click-modal="false" destroy-on-close>
       <div v-if="result.app" class="result-box">
-        <el-result icon="success" title="申请提交成功" :sub-title="`申请编号：${result.app.application_no}`" />
+        <el-result icon="success" :title="isEdit ? '申请重新提交成功' : '申请提交成功'" :sub-title="`申请编号：${result.app.application_no}`" />
         <el-descriptions :column="2" border size="small">
           <el-descriptions-item label="业务系统">{{ result.app.system_name }}</el-descriptions-item>
           <el-descriptions-item label="流程状态">
@@ -233,6 +235,9 @@ import api from '@/api'
 const router = useRouter()
 const route = useRoute()
 const DRAFT_KEY = 'vm_apply_draft'
+const editId = ref(null)
+const editOriginal = ref(null)
+const isEdit = computed(() => !!editId.value)
 const loadingOptions = ref(false)
 const step = ref(0)
 const submitting = ref(false)
@@ -321,6 +326,7 @@ function saveDraft() {
       memory_gb: form.memory_gb,
       storage: form.storage,
       os_name: form.os_name,
+      edit_id: editId.value,
     }))
   } catch { /* ignore */ }
 }
@@ -341,6 +347,7 @@ function restoreDraft(resumeQuery) {
     if (raw) draft = JSON.parse(raw)
   } catch { draft = null }
   if (draft) {
+    if (draft.edit_id) editId.value = Number(draft.edit_id)
     if (draft.purpose) form.purpose = draft.purpose
     if (draft.system_id) form.system_id = Number(draft.system_id)
     if (Array.isArray(draft.vm_role)) form.vm_role = [...draft.vm_role]
@@ -441,7 +448,7 @@ async function submitApplication() {
   submitting.value = true
   try {
     const combo = selectedCombo.value
-    const { data } = await api.post('/my-applications/vm', {
+    const payload = {
       purpose: form.purpose.trim(),
       system_id: form.system_id,
       supply_chain_id: combo.company_id,
@@ -454,14 +461,17 @@ async function submitApplication() {
       memory_gb: form.memory_gb,
       storage: form.storage.map(d => ({ mount_point: d.mount_point.trim(), capacity_gb: d.capacity_gb })),
       os_name: form.os_name,
-    })
+    }
+    const { data } = isEdit.value
+      ? await api.put(`/my-applications/vm/${editId.value}`, payload)
+      : await api.post('/my-applications/vm', payload)
     result.app = data.application
     result.hallUrl = result.app.hall_url || ''
     result.visible = true
     try { sessionStorage.removeItem(DRAFT_KEY) } catch { /* ignore */ }
-    ElMessage.success('虚拟机申请已提交')
+    ElMessage.success(isEdit.value ? '虚拟机申请已修改并重新提交' : '虚拟机申请已提交')
   } catch (e) {
-    ElMessage.error(e.response?.data?.detail || '提交申请失败')
+    ElMessage.error(e.response?.data?.detail || (isEdit.value ? '重新提交申请失败' : '提交申请失败'))
   } finally {
     submitting.value = false
   }
@@ -486,25 +496,95 @@ function goMyApplications() {
   router.push('/my-applications')
 }
 
+async function loadRejectedApplication(id) {
+  try {
+    const { data: app } = await api.get(`/my-applications/vm/${id}`)
+    if (!app || app.status !== 'rejected') {
+      ElMessage.warning('只有已驳回的申请可以修改后重新提交')
+      router.replace('/my-applications')
+      return
+    }
+    editId.value = app.id
+    editOriginal.value = app
+    // 若原业务系统不在当前可选列表中（如部门调整），补充为可选项
+    if (app.system_id && !options.systems.some(s => Number(s.id) === Number(app.system_id))) {
+      const snap = app.system_snapshot || {}
+      options.systems.push({
+        id: app.system_id,
+        system_name: app.system_name || snap.system_name || '',
+        dept_id: snap.dept_id,
+        dept_name: snap.dept_name || '',
+        vendor_name: snap.vendor_name || app.vendor_name || '',
+        vendor_contact: snap.vendor_contact || app.vendor_contact || '',
+        vendor_phone: snap.vendor_phone || app.vendor_phone || '',
+        manager_name: snap.manager_name || '',
+        manager_gh: snap.manager_gh || '',
+      })
+    }
+    // 若原供应链联系人组合不在当前列表中，补充为可选项
+    let combo = null
+    if (app.supply_chain_contact_id) {
+      combo = options.supply_chains.find(c => c.contact_id && Number(c.contact_id) === Number(app.supply_chain_contact_id))
+    }
+    if (!combo && app.vendor_name) {
+      combo = options.supply_chains.find(c => c.company_name === app.vendor_name && c.contact_name === app.vendor_contact)
+        || options.supply_chains.find(c => c.company_name === app.vendor_name && c.contact_phone === app.vendor_phone)
+        || null
+    }
+    if (!combo && (app.vendor_name || app.vendor_contact)) {
+      combo = {
+        company_id: app.supply_chain_id,
+        company_name: app.vendor_name || '',
+        contact_id: null,
+        contact_name: app.vendor_contact || '',
+        contact_phone: app.vendor_phone || '',
+        contact_dept: '',
+        filer_user_id: null,
+        filer_name: app.supply_chain_snapshot?.filer_name || '',
+        source: 'snapshot',
+        display: `${app.vendor_name || ''} - ${app.vendor_contact || '暂无联系人'}${app.vendor_phone ? '（' + app.vendor_phone + '）' : ''}`,
+      }
+      options.supply_chains.push(combo)
+    }
+    form.purpose = app.purpose || ''
+    form.system_id = app.system_id || null
+    form.vm_role = (app.vm_role || '').split(/[、,，]/).map(x => x.trim()).filter(Boolean)
+    form.cpu_cores = app.cpu_cores || null
+    form.memory_gb = app.memory_gb || null
+    form.storage = Array.isArray(app.storage) && app.storage.length
+      ? app.storage.map(d => ({ mount_point: d.mount_point || '', capacity_gb: d.capacity_gb || null }))
+      : [{ mount_point: '/', capacity_gb: null }]
+    form.os_name = app.os_name || ''
+    supplyComboKey.value = combo ? comboKey(combo) : ''
+  } catch (e) {
+    ElMessage.error(e.response?.data?.detail || '加载申请信息失败')
+    router.replace('/my-applications')
+  }
+}
+
 onMounted(async () => {
   await fetchOptions()
+  if (route.query.edit_id) {
+    await loadRejectedApplication(route.query.edit_id)
+    return
+  }
   const resumeQuery = route.query.resume === '1' ? route.query : null
   restoreDraft(resumeQuery)
 })
 </script>
 
 <style scoped>
-.vm-apply-page { max-width: 1180px; }
+.vm-apply-page { width: 100%; max-width: none; box-sizing: border-box; }
 .page-header { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 14px; }
 .header-left { display: flex; align-items: flex-start; gap: 8px; }
 .header-left h2 { margin: 0; font-size: 20px; font-weight: 700; color: var(--color-text); }
 .page-desc { margin: 4px 0 0; font-size: 13px; color: var(--color-text-muted); }
-.apply-card { background: var(--color-bg-card); border: 1px solid var(--color-border); border-radius: 12px; padding: 18px 22px; }
+.apply-card { width: 100%; box-sizing: border-box; background: var(--color-bg-card); border: 1px solid var(--color-border); border-radius: 12px; padding: 18px 22px; }
 .guide-alert { margin-bottom: 16px; }
-.apply-steps { margin: 8px 0 24px; }
+.apply-steps { margin: 8px auto 24px; max-width: 1100px; }
 .step-panel { min-height: 420px; }
 .inner-alert { margin-bottom: 16px; }
-.apply-form { max-width: 1000px; }
+.apply-form { max-width: none; width: 100%; }
 .inline-control { display: flex; gap: 10px; align-items: center; width: 100%; flex-wrap: wrap; }
 .inline-control > :deep(.el-select), .inline-control > :deep(.el-input) { flex: 1; min-width: 200px; }
 .field-tip { width: 100%; font-size: 12px; color: #909399; margin-top: 5px; line-height: 1.6; }
