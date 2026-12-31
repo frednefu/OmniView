@@ -468,7 +468,7 @@ def batch_cancel(body: dict, db: Session = Depends(get_db), user=Depends(get_cur
         ).fetchall()
         allowed_names = [
             r.vm_name for r in rows
-            if can_manage_scoped_asset(db, user, r.department_id, r.owner_user_id, "assets")
+            if can_manage_scoped_asset(db, user, r.department_id, r.owner_user_id, "assets", "my_vms")
         ]
         if allowed_names:
             db.execute(
@@ -640,7 +640,7 @@ def batch_uncancel(body: dict, db: Session = Depends(get_db), user=Depends(get_c
         allowed_names = [
             r.vm_name for r in rows
             if (r.vclaim == "申请注销" or r.aclaim == "申请注销")
-            and can_manage_scoped_asset(db, user, r.department_id, r.owner_user_id, "assets")
+            and can_manage_scoped_asset(db, user, r.department_id, r.owner_user_id, "assets", "my_vms")
         ]
         if allowed_names:
             db.execute(

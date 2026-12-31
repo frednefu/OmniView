@@ -67,11 +67,11 @@
         <h3 class="section-title">快捷办理</h3>
         <el-row :gutter="16" class="card-row">
           <el-col :xs="24" :sm="8">
-            <div class="quick-card" @click="openExternal(personal.links.apply_vm_url)">
+            <div class="quick-card" @click="router.push('/my-applications/vm-apply')">
               <div class="quick-icon quick-blue"><el-icon :size="22"><Plus /></el-icon></div>
               <div class="quick-text">
                 <div class="quick-title">申请虚拟机</div>
-                <div class="quick-desc">前往办事大厅提交虚拟机申请流程</div>
+                <div class="quick-desc">在线填写虚拟机用途、业务系统、供应链及配置，提交后对接办事大厅</div>
               </div>
               <el-icon class="quick-arrow"><Right /></el-icon>
             </div>
@@ -365,8 +365,8 @@
       </template>
 
       <!-- ═══════════ 管理视图（管理员/部门管理员） ═══════════ -->
-      <el-collapse v-if="(authStore.isAdmin || authStore.isDeptAdmin) && legacy" v-model="adminPanels" class="admin-collapse">
-        <el-collapse-item name="dept" v-if="authStore.isAdmin">
+      <el-collapse v-if="(isAllScope || isDeptUnitScope) && legacy" v-model="adminPanels" class="admin-collapse">
+        <el-collapse-item name="dept" v-if="isAllScope">
           <template #title><span class="collapse-title">部门汇总信息</span></template>
           <el-table :data="legacy.dept_details" stripe max-height="460" size="small" :default-sort="{prop:'vm',order:'descending'}">
             <el-table-column prop="dept_name" label="部门" min-width="160" show-overflow-tooltip sortable />
@@ -410,7 +410,7 @@
             </el-table-column>
           </el-table>
         </el-collapse-item>
-        <el-collapse-item name="members" v-if="authStore.isDeptAdmin && !authStore.isAdmin && legacy.members">
+        <el-collapse-item name="members" v-if="isDeptUnitScope && legacy.members">
           <template #title><span class="collapse-title">本部门人员清单</span></template>
           <el-table :data="legacy.members" stripe size="small">
             <el-table-column prop="name" label="姓名" width="80" />
@@ -496,7 +496,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '@/store/auth'
 import { getTaskOverview, getPersonalOverview, revokeMyVM, revokeMyDomain, revokeMySystem } from '@/api/task-overview'
@@ -509,6 +509,10 @@ const loading = ref(false)
 const personal = ref(null)
 const legacy = ref(null)
 const adminPanels = ref([])
+// 待办任务数据范围由授权管理配置：all=全校(dept_details)、dept/unit=本部门/本单位(members)、self=本人
+const taskScope = computed(() => authStore.dataScope('task_overview'))
+const isAllScope = computed(() => taskScope.value === 'all')
+const isDeptUnitScope = computed(() => ['dept', 'unit'].includes(taskScope.value))
 
 const linkDialog = reactive({ visible: false, title: '', vms: [], chain: [] })
 
@@ -639,7 +643,7 @@ function goMemberAssets(row, type) {
   else if (type === 'qax') router.push({ path: '/sys/assets', query: { search: row.name, has_qax: 'yes' } })
 }
 function goDept(deptId, deptName, type) {
-  const base = authStore.isAdmin ? {} : { dept_id: deptId }
+  const base = isAllScope.value ? {} : { dept_id: deptId }
   if (type === 'vm') router.push({ path: '/sys/assets', query: base })
   else if (type === 'vm_on') router.push({ path: '/sys/assets', query: { ...base, power_state: 'poweredOn' } })
   else if (type === 'vm_off') router.push({ path: '/sys/assets', query: { ...base, power_state: 'poweredOff' } })
@@ -655,7 +659,7 @@ async function refresh() {
     personal.value = await getPersonalOverview()
   } catch { /* 错误由拦截器提示 */ }
   finally { loading.value = false }
-  if (authStore.isAdmin || authStore.isDeptAdmin) {
+  if (taskScope.value !== 'self') {
     try { legacy.value = await getTaskOverview() } catch { /* */ }
   }
 }

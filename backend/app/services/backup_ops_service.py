@@ -18,6 +18,7 @@ from app.models.dingjia import DingJiaDevice, DingJiaBackupRecord
 from app.models.system_setting import SystemSetting
 from app.models.vm_inventory import VMInventory
 from app.models.vm_backup_request import VMBackupRequest
+from app.models.vm_backup_exemption import VMBackupExemption
 from app.services.alert_sms_service import expand_department_ids
 
 KEY_REQUIRE_POWER_ON = "backup_ops_require_power_on_only"
@@ -35,10 +36,12 @@ STATUS_LABELS = {
     "no_backup": "未备份",
     "overdue": "备份超时",
     "failed": "备份失败",
+    "no_need": "无需备份",
     "not_required": "无需备份",
 }
+EXEMPTION_STATUS_LABELS = {"pending": "待处理", "processed": "已撤销备份", "cancelled": "已取消"}
 BACKUP_TYPE_LABELS = {"full": "全量", "incremental": "增量"}
-STATUS_SORT = {"failed": 0, "no_backup": 1, "overdue": 2, "normal": 3, "not_required": 4}
+STATUS_SORT = {"failed": 0, "no_backup": 1, "overdue": 2, "normal": 3, "no_need": 4, "not_required": 5}
 
 
 def _iso(dt) -> str | None:
@@ -334,6 +337,16 @@ class _BackupContext:
             prev = self.backup_requests_by_vm.get(name)
             if prev is None or (req.requested_at and prev.requested_at and req.requested_at > prev.requested_at):
                 self.backup_requests_by_vm[name] = req
+        # 用户标记的无需备份（待处理 / 备份管理员已撤销备份）
+        self.exemptions_by_vm = {}
+        self.exemptions = []
+        for ex in db.query(VMBackupExemption).filter(
+            VMBackupExemption.status.in_(["pending", "processed"])
+        ).order_by(VMBackupExemption.id.desc()).all():
+            name = (ex.vm_name or "").strip()
+            if name:
+                self.exemptions_by_vm[name] = ex
+                self.exemptions.append(ex)
 
     @staticmethod
     def _record_sort_key(rec):
@@ -440,11 +453,15 @@ class _BackupContext:
                     not_reason = f"命中排除关键字：{hit}"
 
             rec = self.records_by_vm_name.get(vm["vm_name"])
+            ex = self.exemptions_by_vm.get(vm["vm_name"])
             last_dt = None
             days_since = None
             if not required:
                 status = "not_required"
                 reason = not_reason
+            elif ex is not None and ex.status == "processed":
+                status = "no_need"
+                reason = "用户已标记无需备份，备份管理员已撤销备份"
             elif not rec:
                 status = "no_backup"
                 reason = "未找到备份记录"
@@ -476,6 +493,14 @@ class _BackupContext:
                 "backup_requested_at": _iso(req.requested_at) if req else None,
                 "backup_requested_by": req.requested_by if req else None,
                 "backup_requested_by_name": (req.requested_by_name or "") if req else "",
+                "backup_exemption_status": ex.status if ex else "",
+                "backup_exempted": bool(ex),
+                "backup_exemption_pending": bool(ex and ex.status == "pending"),
+                "backup_exemption_processed": bool(ex and ex.status == "processed"),
+                "backup_exemption_marked_at": _iso(ex.marked_at) if ex else None,
+                "backup_exemption_marked_by_name": (ex.marked_by_name or "") if ex else "",
+                "backup_exemption_processed_at": _iso(ex.processed_at) if ex else None,
+                "backup_exemption_processed_by_name": (ex.processed_by_name or "") if ex else "",
                 "has_backup": bool(rec),
                 "record_id": rec["id"] if rec else None,
                 "job_name": rec["job_name"] if rec else "",
@@ -499,7 +524,7 @@ class _BackupContext:
         counts = {k: 0 for k in STATUS_LABELS}
         for item in evaluated:
             counts[item["backup_status"]] = counts.get(item["backup_status"], 0) + 1
-        required_total = len(evaluated) - counts["not_required"]
+        required_total = len(evaluated) - counts["not_required"] - counts.get("no_need", 0)
         active_names = {vm["vm_name"] for vm in self.active_vms}
         backup_vm_names = {(r["vm_name"] or "").strip() for r in self.records if (r["vm_name"] or "").strip()}
         matched_active_names = {
@@ -536,6 +561,9 @@ class _BackupContext:
             "no_backup_total": counts["no_backup"],
             "overdue_total": counts["overdue"],
             "failed_total": counts["failed"],
+            "no_need_total": counts.get("no_need", 0),
+            "backup_exemption_pending_total": sum(1 for x in evaluated if x.get("backup_exemption_pending")),
+            "backup_exemption_processed_total": sum(1 for x in evaluated if x.get("backup_exemption_processed")),
             "issue_vm_total": counts["no_backup"] + counts["overdue"] + counts["failed"],
             "backup_requested_total": sum(1 for x in evaluated if x.get("backup_requested")),
             "backup_vm_total": len(backup_vm_names),
@@ -604,6 +632,8 @@ def list_vms(db: Session, page: int, size: int, search: str = "", status: str = 
             items = [x for x in items if x["required_backup"]]
         elif status in ("backup_requested", "requested"):
             items = [x for x in items if x.get("backup_requested")]
+        elif status in ("backup_exemption", "backup_exempted"):
+            items = [x for x in items if x.get("backup_exempted")]
         else:
             items = [x for x in items if x["backup_status"] == status]
     # 用户申请备份的虚拟机排在最前，申请时间新的优先；其余按问题优先排序
@@ -695,6 +725,114 @@ def list_backup_requests(db: Session, page: int, size: int, search: str = "") ->
         "pages": (total + size - 1) // size if total > 0 else 0,
         "summary": summary,
         "rules": rules,
+    }
+
+
+def list_backup_exemptions(db: Session, page: int = 1, size: int = 20,
+                           search: str = "", status: str = "") -> dict:
+    """备份运维 · 用户标记的无需备份清单（待处理优先，供备份管理员撤销备份）。"""
+    ctx = _BackupContext(db)
+    rules = get_rules(db)
+    evaluated = ctx.evaluate_vms(rules)
+    eval_by_name = {x["vm_name"]: x for x in evaluated}
+    q = db.query(VMBackupExemption).filter(VMBackupExemption.status.in_(["pending", "processed"]))
+    if status:
+        q = q.filter(VMBackupExemption.status == status)
+    exs = q.all()
+    all_counts = {"pending": 0, "processed": 0}
+    for ex in db.query(VMBackupExemption.status).filter(VMBackupExemption.status.in_(["pending", "processed"])).all():
+        if ex[0] in all_counts:
+            all_counts[ex[0]] += 1
+    items = []
+    for ex in exs:
+        name = (ex.vm_name or "").strip()
+        vm_item = eval_by_name.get(name)
+        if not vm_item:
+            vm = ctx.vms.get(name)
+            if vm:
+                vm_item = {
+                    **vm, "backup_status": "no_backup", "status_label": "未备份",
+                    "status_reason": "虚拟机不在当前备份统计范围或已删除",
+                    "has_backup": False, "backup_versions": 0,
+                    "backup_exemption_pending": False,
+                    "backup_exemption_processed": False,
+                }
+            else:
+                vm_item = {
+                    "vm_id": None, "vm_name": name, "power_state": "", "ip_address": "",
+                    "os_name": "", "vm_folder": "", "department_name": "",
+                    "owner_name": "", "owner_gh": "", "system_names": "",
+                    "system_managers": "", "system_owners": "", "systems": [],
+                    "backup_status": "no_backup", "status_label": "未备份",
+                    "status_reason": "未找到虚拟机资产信息",
+                    "has_backup": False, "backup_versions": 0,
+                }
+        item = dict(vm_item)
+        item.update({
+            "exemption_id": ex.id,
+            "exemption_vm_name": name,
+            "exemption_status": ex.status,
+            "exemption_status_label": EXEMPTION_STATUS_LABELS.get(ex.status, ex.status),
+            "marked_by": ex.marked_by,
+            "marked_by_name": ex.marked_by_name or "",
+            "marked_at": _iso(ex.marked_at),
+            "processed_by": ex.processed_by,
+            "processed_by_name": ex.processed_by_name or "",
+            "processed_at": _iso(ex.processed_at),
+            "exemption_remark": ex.remark or "",
+        })
+        items.append(item)
+    if search:
+        kw = search.strip().lower()
+        items = [x for x in items if kw in " ".join(str(x.get(k) or "") for k in (
+            "vm_name", "ip_address", "os_name", "vm_folder", "department_name",
+            "owner_name", "owner_gh", "system_names", "system_managers",
+            "system_owners", "marked_by_name", "processed_by_name", "exemption_remark",
+        )).lower()]
+    items.sort(key=lambda x: (
+        0 if x.get("exemption_status") == "pending" else 1,
+        -(datetime.fromisoformat(x["marked_at"]).timestamp() if x.get("marked_at") else 0),
+        x.get("vm_name") or "",
+    ))
+    total = len(items)
+    start = (page - 1) * size
+    summary = ctx.summary(evaluated, rules)
+    summary["exemption_pending_total"] = all_counts["pending"]
+    summary["exemption_processed_total"] = all_counts["processed"]
+    return {
+        "items": [{k: v for k, v in x.items() if k != "systems"} | {"systems": x.get("systems", [])}
+                  for x in items[start:start + size]],
+        "total": total,
+        "page": page,
+        "size": size,
+        "pages": (total + size - 1) // size if total > 0 else 0,
+        "summary": summary,
+        "rules": rules,
+    }
+
+
+def revoke_backup_for_exemption(db: Session, exemption_id: int, operator) -> dict:
+    """备份管理员处理无需备份标记：撤销备份并将虚拟机标记为无需备份。"""
+    ex = db.query(VMBackupExemption).filter(VMBackupExemption.id == exemption_id).first()
+    if not ex:
+        raise LookupError("无需备份申请不存在")
+    if ex.status != "pending":
+        raise ValueError("该无需备份申请已处理或已取消")
+    ex.status = "processed"
+    ex.processed_by = operator.id
+    ex.processed_by_name = operator.name or operator.username or ""
+    ex.processed_at = datetime.now()
+    ex.remark = "备份管理员已撤销备份，虚拟机标记为无需备份（请同步在鼎甲备份系统中撤销实际备份任务）"
+    db.commit()
+    db.refresh(ex)
+    return {
+        "id": ex.id,
+        "vm_name": ex.vm_name,
+        "status": ex.status,
+        "status_label": EXEMPTION_STATUS_LABELS.get(ex.status, ex.status),
+        "processed_by_name": ex.processed_by_name or "",
+        "processed_at": _iso(ex.processed_at),
+        "message": f"已撤销「{ex.vm_name}」的备份并标记为无需备份",
     }
 
 

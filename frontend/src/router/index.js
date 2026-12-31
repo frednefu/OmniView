@@ -296,6 +296,30 @@ const routes = [
         meta: { title: '备份运维' },
       },
       {
+        path: 'sys/ops/vm',
+        name: 'VMOps',
+        component: () => import('@/views/ops/VMOps.vue'),
+        meta: { title: '虚拟机运维' },
+      },
+      {
+        path: 'sys/ops/vm-apply-config',
+        name: 'VMApplyConfig',
+        component: () => import('@/views/ops/VMApplyConfig.vue'),
+        meta: { title: '虚拟机申请参数配置' },
+      },
+      {
+        path: 'my-applications',
+        name: 'MyApplications',
+        component: () => import('@/views/MyApplications.vue'),
+        meta: { title: '我的申请' },
+      },
+      {
+        path: 'my-applications/vm-apply',
+        name: 'VMApply',
+        component: () => import('@/views/VMApply.vue'),
+        meta: { title: '发起虚拟机申请' },
+      },
+      {
         path: 'asset-profile',
         name: 'AssetProfile',
         component: () => import('@/views/AssetProfile.vue'),
@@ -337,10 +361,10 @@ const router = createRouter({
 const ROUTE_PERMISSIONS = {
   '/dashboard': 'dashboard',
   '/task-overview': 'task_overview',
-  '/task-overview/vms': 'task_overview',
-  '/task-overview/vm': 'task_overview',
-  '/task-overview/systems': 'task_overview',
-  '/task-overview/domains': 'task_overview',
+  '/task-overview/vms': 'my_vms',
+  '/task-overview/vm': 'my_vms',
+  '/task-overview/systems': 'my_info_systems',
+  '/task-overview/domains': 'my_domains',
   '/asset-profile': 'asset_profile',
   '/monitor/overview': 'monitor_overview',
   '/monitor/link': 'monitor_link',
@@ -377,6 +401,10 @@ const ROUTE_PERMISSIONS = {
   '/sys/ops/security': 'security_ops',
   '/sys/ops/alert-sms': 'alert_sms',
   '/sys/ops/backup': 'backup_ops',
+  '/sys/ops/vm': 'vm_ops',
+  '/sys/ops/vm-apply-config': 'vm_apply_config',
+  '/my-applications': 'my_applications',
+  '/my-applications/vm-apply': 'my_applications',
   '/search': 'asset_profile',
 }
 
@@ -384,6 +412,11 @@ function routePermission(path) {
   if (ROUTE_PERMISSIONS[path]) return ROUTE_PERMISSIONS[path]
   // 详情页按模块前缀映射
   if (path.startsWith('/monitor/')) return path === '/monitor/overview' ? 'monitor_overview' : 'monitor_link'
+  if (path.startsWith('/my-assets/')) {
+    if (path.startsWith('/my-assets/systems')) return 'my_info_systems'
+    if (path.startsWith('/my-assets/domains')) return 'my_domains'
+    return 'my_vms'
+  }
   const prefixes = [
     ['/switches', 'switches'], ['/vcenters', 'vcenters'], ['/f5', 'f5'], ['/zdns', 'zdns'],
     ['/qax', 'qax'], ['/dingjia', 'dingjia'], ['/qax', 'qax'],
@@ -397,15 +430,21 @@ function routePermission(path) {
 router.beforeEach(async (to, from, next) => {
   const authStore = useAuthStore()
 
-  // CAS 回调：从 URL 中提取 token
+  // CAS 回调：从 URL 中提取 token，并回到登录前访问的站内页面（无则进入默认首页）
   const casToken = to.query.cas_token
   if (casToken && typeof casToken === 'string') {
+    const rawRedirect = to.query.redirect
+    let target = '/dashboard'
+    if (typeof rawRedirect === 'string' && rawRedirect.startsWith('/') && !rawRedirect.startsWith('//')
+        && !rawRedirect.includes('://') && !rawRedirect.includes('\\')) {
+      target = rawRedirect
+    }
     localStorage.setItem('token', casToken)
     authStore.token = casToken
     authStore.fetchUser().finally(() => {
-      const cleanQuery = { ...to.query }
-      delete cleanQuery.cas_token
-      next({ path: '/dashboard', query: cleanQuery, replace: true })
+      if (!authStore.token) return
+      const resolved = router.resolve(target)
+      next({ path: resolved.path, query: resolved.query, hash: resolved.hash, replace: true })
     })
     return
   }
@@ -413,7 +452,9 @@ router.beforeEach(async (to, from, next) => {
   if (to.meta.public) {
     next()
   } else if (!authStore.token) {
-    window.location.href = '/api/auth/cas/login'
+    // 将当前站内访问路径带入 CAS 登录，登录成功后直接回到该页面
+    const redirect = to.fullPath && to.fullPath !== '/' ? encodeURIComponent(to.fullPath) : ''
+    window.location.href = redirect ? `/api/auth/cas/login?redirect=${redirect}` : '/api/auth/cas/login'
     return
   } else {
     // 首次进入或无权限信息时，先拉取当前用户权限

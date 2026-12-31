@@ -11,10 +11,12 @@ from app.services.backup_ops_service import (
     get_overview,
     get_rules,
     get_vm_detail,
+    list_backup_exemptions,
     list_backup_requests,
     list_records,
     list_versions,
     list_vms,
+    revoke_backup_for_exemption,
     save_rules,
 )
 
@@ -68,6 +70,35 @@ def backup_requests(
 ):
     """用户备份申请清单（直接读取申请记录，按申请时间倒序）。"""
     return list_backup_requests(db, page, size, search)
+
+
+@router.get("/exemptions")
+def backup_exemptions(
+    page: int = Query(1, ge=1),
+    size: int = Query(20, ge=1, le=200),
+    search: str = Query("", max_length=256),
+    status: str = Query("", max_length=24),
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    """用户在「我的虚拟机」标记的无需备份清单（备份管理员处理）。"""
+    return list_backup_exemptions(db, page, size, search, status)
+
+
+@router.post("/exemptions/{exemption_id}/revoke-backup")
+def backup_exemption_revoke_backup(
+    exemption_id: int,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    """备份管理员撤销备份并标记无需备份。"""
+    try:
+        result = revoke_backup_for_exemption(db, exemption_id, current_user)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return result
 
 
 @router.get("/vms")

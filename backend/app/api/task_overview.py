@@ -15,15 +15,11 @@ def get_task_overview(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """获取待办任务概览数据（根据用户角色自动切换统计范围）。"""
-    from app.services.rbac_service import get_active_role_context_code, is_active_admin
-    _active_code = get_active_role_context_code()
-    if _active_code:
-        is_admin = _active_code == "admin"
-        is_dept_admin = _active_code in ("dept_admin", "unit_admin")
-    else:
-        is_admin = current_user.role == UserRole.admin
-        is_dept_admin = current_user.role == UserRole.dept_admin
+    """获取待办任务概览数据（按授权管理中「待办任务」的数据范围统计：本人/本部门/本单位/全校）。"""
+    from app.services.rbac_service import get_data_scope, get_scope_visible_dept_ids
+    scope = get_data_scope(db, current_user, "task_overview") or "self"
+    is_admin = scope == "all"
+    is_dept_admin = scope in ("dept", "unit")
     uid = current_user.id
     # 工号通过绑定参数传入，避免拼接 SQL 字符串
     gh = current_user.gh or ""
@@ -44,7 +40,7 @@ def get_task_overview(
     if is_admin:
         pass  # all empty = no filter
     elif is_dept_admin:
-        dept_ids = _get_sub_dept_ids(db, did)
+        dept_ids = sorted(get_scope_visible_dept_ids(db, current_user, scope) or set())
         if dept_ids:
             ids_str = ",".join(str(d) for d in dept_ids)
             vm_where = f"v.department_id IN ({ids_str})"
@@ -64,6 +60,7 @@ def get_task_overview(
         domain_where = f"owner_user_id={uid}"
         is_where = "manager_gh=:gh"
         sc_where = "s2.manager_gh=:gh"
+    result["data_scope"] = scope
 
     def _w(cond):
         """Wrap condition into WHERE clause."""

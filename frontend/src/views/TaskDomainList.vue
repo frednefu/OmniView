@@ -58,7 +58,7 @@
             <el-tooltip content="查看关联" placement="top">
               <el-button link type="primary" :icon="View" size="small" @click="openDetail(row)" />
             </el-tooltip>
-            <el-tooltip v-if="authStore.can('assets','edit')" content="撤销认领" placement="top">
+            <el-tooltip v-if="authStore.can('my_domains','edit') || authStore.can('assets','edit')" content="撤销认领" placement="top">
               <el-button link type="warning" :icon="RefreshLeft" size="small" @click="handleRevoke(row)" />
             </el-tooltip>
           </template>
@@ -105,7 +105,7 @@ import { ref, reactive, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowLeft, View, RefreshLeft } from '@element-plus/icons-vue'
-import { getPersonalOverview, revokeMyDomain } from '@/api/task-overview'
+import { getMyAssetsDomains, revokeMyDomain } from '@/api/task-overview'
 import { useAuthStore } from '@/store/auth'
 
 const router = useRouter()
@@ -151,7 +151,7 @@ function openDetail(row) {
 async function fetchList() {
   loading.value = true
   try {
-    const res = await getPersonalOverview()
+    const res = await getMyAssetsDomains()
     items.value = res.my_domains?.items || []
     summary.value = res.my_domains?.summary || {}
   } finally {

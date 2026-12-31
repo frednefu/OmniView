@@ -10,6 +10,12 @@
         <el-button v-if="authStore.can('info_systems','edit')" type="success" @click="openCreate">添加系统</el-button>
       </div>
     </div>
+    <el-alert v-if="fromVmApply" type="info" :closable="false" show-icon style="margin-bottom: 10px"
+      title="正在从虚拟机申请流程添加信息系统：保存后将自动返回申请页面并选中新增系统；如开发商不在供应链列表中，可在申请页面继续添加供应链联系人。">
+      <template #default>
+        <el-button link type="primary" @click="router.push({ path: '/my-applications/vm-apply', query: { resume: '1' } })">返回虚拟机申请</el-button>
+      </template>
+    </el-alert>
     <div class="filter-bar">
       <el-input v-model="search" placeholder="搜索名称/IP/域名" clearable style="width:220px" @keyup.enter="fetchList" @clear="fetchList">
         <template #append><el-button :icon="Search" @click="fetchList"/></template>
@@ -183,7 +189,17 @@
           <div class="sc-section">
             <div class="sc-section-title"><span class="sc-section-icon"><el-icon><Briefcase /></el-icon></span> 供应链情况</div>
             <el-row :gutter="16">
-              <el-col :span="12"><el-form-item label="开发厂商"><el-select v-model="form.vendor_name" filterable clearable allow-create style="width:100%" @create="(val)=>{vendorNames.push(val);form.vendor_name=val}"><el-option v-for="n in vendorNames" :key="n" :label="n" :value="n"/></el-select></el-form-item></el-col>
+              <el-col :span="12">
+                <el-form-item label="开发厂商">
+                  <div style="display:flex;align-items:center;gap:6px;width:100%">
+                    <el-select v-model="form.vendor_name" filterable clearable allow-create style="flex:1" @create="(val)=>{vendorNames.push(val);form.vendor_name=val}">
+                      <el-option v-for="n in vendorNames" :key="n" :label="n" :value="n"/>
+                    </el-select>
+                    <el-button type="primary" plain size="small" :icon="Plus" @click="goAddSupplyChain">添加</el-button>
+                  </div>
+                  <div style="font-size:12px;color:#909399;margin-top:4px">开发厂商不在列表中时，点击“添加”前往供应链信息维护新增；保存后自动返回继续填写。</div>
+                </el-form-item>
+              </el-col>
               <el-col :span="6"><el-form-item label="产品名称"><el-input v-model="form.product_name"/></el-form-item></el-col>
               <el-col :span="6"><el-form-item label="版本号"><el-input v-model="form.product_version"/></el-form-item></el-col>
               <el-col :span="6"><el-form-item label="厂商联系人"><el-input v-model="form.vendor_contact"/></el-form-item></el-col>
@@ -331,13 +347,17 @@
 </template>
 
 <script setup>
-import { ref, reactive, onMounted } from 'vue'
-import { useRoute } from 'vue-router'
+import { ref, reactive, computed, onMounted } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Search, Edit, Delete, DataBoard, UserFilled, Lock, Briefcase, UploadFilled, Phone, Iphone, OfficeBuilding } from '@element-plus/icons-vue'
+import { Search, Edit, Delete, DataBoard, UserFilled, Lock, Briefcase, UploadFilled, Phone, Iphone, OfficeBuilding, Plus } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/store/auth'
 import api from '@/api/index'
 
+const route = useRoute()
+const router = useRouter()
+const fromVmApply = computed(() => route.query.from === 'vm-apply')
+const INFO_FORM_DRAFT_KEY = 'info_system_form_draft'
 const authStore=useAuthStore()
 const items=ref([]),loading=ref(false),page=ref(1),size=ref(20),total=ref(0),search=ref('')
 const filterSysType=ref(''),filterSubType=ref(''),filterManager=ref(''),filterOwner=ref(''),filterFillType=ref(''),filterUrlStatus=ref(''),filterClaimed=ref('')
@@ -411,6 +431,61 @@ function resetForm(){
   managerSelected.value=null; ownerSelected.value=null
   managerOptions.value=[]; ownerOptions.value=[]
   djdjOptions.value=[]
+}
+
+// 添加系统时跳转供应链信息维护新增开发厂商，保存后返回继续填写系统表单
+function saveInfoFormDraft() {
+  try {
+    const formData = {}
+    for (const k of SAVE_FIELDS) formData[k] = form[k]
+    sessionStorage.setItem(INFO_FORM_DRAFT_KEY, JSON.stringify({
+      form: formData,
+      isEdit: isEdit.value,
+      editId: editId.value,
+      fromVmApply: fromVmApply.value,
+    }))
+  } catch { /* ignore */ }
+}
+function goAddSupplyChain() {
+  saveInfoFormDraft()
+  const query = { add: '1', from: 'info-system' }
+  if (form.vendor_name) query.company = form.vendor_name
+  if (fromVmApply.value) query.return_vm_apply = '1'
+  router.push({ path: '/sys/supply-chain', query })
+}
+function restoreInfoFormDraft() {
+  let draft = null
+  try {
+    const raw = sessionStorage.getItem(INFO_FORM_DRAFT_KEY)
+    if (raw) draft = JSON.parse(raw)
+  } catch { draft = null }
+  if (!draft) return false
+  if (draft.form) {
+    for (const k of SAVE_FIELDS) {
+      if (draft.form[k] !== undefined) form[k] = draft.form[k]
+    }
+  }
+  isEdit.value = !!draft.isEdit
+  editId.value = draft.editId || null
+  if (route.query.vendor_name) {
+    form.vendor_name = String(route.query.vendor_name)
+    if (!vendorNames.value.includes(form.vendor_name)) vendorNames.value.push(form.vendor_name)
+  }
+  if (route.query.vendor_contact) form.vendor_contact = String(route.query.vendor_contact)
+  if (route.query.vendor_phone) form.vendor_phone = String(route.query.vendor_phone)
+  managerOptions.value = []; ownerOptions.value = []
+  managerSelected.value = null; ownerSelected.value = null
+  if (form.manager_name) {
+    managerOptions.value = [{ id: 0, name: form.manager_name, gh: form.manager_gh, username: '' }]
+    managerSelected.value = 0
+  }
+  if (form.owner_name) {
+    ownerOptions.value = [{ id: 0, name: form.owner_name, gh: form.owner_gh, username: '' }]
+    ownerSelected.value = 0
+  }
+  try { sessionStorage.removeItem(INFO_FORM_DRAFT_KEY) } catch { /* ignore */ }
+  dlg.value = true
+  return true
 }
 
 async function fetchList(){loading.value=true;try{const p={page:page.value,size:size.value,search:search.value,system_type:filterSysType.value,sub_type:filterSubType.value,manager_name:filterManager.value,owner_name:filterOwner.value,fill_type:filterFillType.value,url_status:filterUrlStatus.value,claimed:filterClaimed.value};if(sortField.value){p.sort_field=sortField.value;p.sort_order=sortOrder.value}const r=await api.get('/info-systems',{params:p});items.value=r.data.items;total.value=r.data.total}catch{}finally{loading.value=false}}
@@ -667,15 +742,23 @@ async function handleSave(){
       data[k]=(v!=null)?v:''
     }
     console.log('Saving:', isEdit.value?'PUT':'POST', JSON.stringify(data))
+    let savedId = editId.value
     if(isEdit.value){
-      await api.put('/info-systems/'+editId.value,data)
+      const r=await api.put('/info-systems/'+editId.value,data)
       ElMessage.success('已更新')
     }else{
       const r=await api.post('/info-systems',data)
       console.log('Created:',r.data)
+      savedId = r.data?.id || savedId
       ElMessage.success('已创建')
     }
-    dlg.value=false;fetchList()
+    dlg.value=false
+    try { sessionStorage.removeItem(INFO_FORM_DRAFT_KEY) } catch { /* ignore */ }
+    if (fromVmApply.value) {
+      router.push({ path: '/my-applications/vm-apply', query: { resume: '1', system_id: savedId } })
+      return
+    }
+    fetchList()
   }catch(e){
     console.error('Save error:',e)
     const detail=e.response?.data?.detail
@@ -787,7 +870,6 @@ async function deleteLink(l){try{await ElMessageBox.confirm('确定删除此外�
 function copyLink(l){const url=origin+l.url;navigator.clipboard.writeText(url).then(()=>ElMessage.success('已复制')).catch(()=>ElMessage.warning('复制失败'))}
 
 onMounted(async()=>{
-  const route = useRoute()
   if (route.query.claimed === 'yes') filterClaimed.value = 'yes'
   if (route.query.claimed === 'no') filterClaimed.value = 'no'
   if (route.query.search) search.value = route.query.search
@@ -800,6 +882,14 @@ onMounted(async()=>{
     } catch (e) {
       ElMessage.error(e.response?.data?.detail || '加载信息系统失败')
     }
+  }
+  // 从供应链信息维护新增返回时恢复未保存的信息系统表单并继续填写
+  if (route.query.resume === '1' && restoreInfoFormDraft()) {
+    return
+  }
+  // 支持从虚拟机申请流程进入后自动打开添加系统对话框
+  if (route.query.add === '1') {
+    await openCreate()
   }
 })
 </script>

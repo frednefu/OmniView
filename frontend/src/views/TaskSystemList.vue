@@ -75,7 +75,7 @@
             <el-tooltip v-if="authStore.can('monitor_link','view')" content="查看" placement="top">
               <el-button link type="primary" :icon="View" size="small" @click="goSystemLink(row)" />
             </el-tooltip>
-            <el-tooltip v-if="authStore.can('info_systems','edit')" content="撤销认领" placement="top">
+            <el-tooltip v-if="authStore.can('my_info_systems','edit') || authStore.can('info_systems','edit')" content="撤销认领" placement="top">
               <el-button link type="warning" :icon="RefreshLeft" size="small" @click="handleRevoke(row)" />
             </el-tooltip>
           </template>
@@ -90,7 +90,7 @@ import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowLeft, Edit, Link, View, RefreshLeft } from '@element-plus/icons-vue'
-import { getPersonalOverview, revokeMySystem } from '@/api/task-overview'
+import { getMyAssetsSystems, revokeMySystem } from '@/api/task-overview'
 import { useAuthStore } from '@/store/auth'
 
 const router = useRouter()
@@ -127,7 +127,7 @@ function goSystemLink(row) {
 async function fetchList() {
   loading.value = true
   try {
-    const res = await getPersonalOverview()
+    const res = await getMyAssetsSystems()
     items.value = res.my_systems?.items || []
     summary.value = res.my_systems?.summary || {}
   } finally {

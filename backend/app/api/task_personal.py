@@ -22,12 +22,14 @@ from app.models.f5 import F5VirtualServer, F5PoolMember, F5ApplicationMap
 from app.models.scan_result import ScanResult
 from app.models.dingjia import DingJiaBackupRecord
 from app.models.vm_backup_request import VMBackupRequest
+from app.models.vm_backup_exemption import VMBackupExemption
 from app.models.qax import QianXinServer, QianXinAlert, QianXinDevice, QianXinPort, QianXinProcess, QianXinSoftware
 from app.services.remark_crypto import encrypt_remark, decrypt_remark
 from app.services.rbac_service import get_scope_visible_dept_ids, get_dept_subtree_ids, get_unit_dept_ids, resolve_requested_scope, get_scope_options
 from app.services.remark_clean import dedup_local_remark
 
 router = APIRouter(prefix="/task-overview", tags=["待办任务-个人"])
+my_assets_router = APIRouter(prefix="/my-assets", tags=["我的资产"])
 
 LINK_KEYS = {
     "apply_vm_url": "https://my.nefu.edu.cn/default/index.html#/itemDetail?wid=1366715242959224832",
@@ -569,6 +571,13 @@ def _build_my_vms(db: Session, user: User, idx: _LinkIndex, scope: str = "self")
             VMBackupRequest.status == "pending",
         ).all():
             pending_reqs[req.vm_name] = req
+    exemptions = {}
+    if vm_names_all:
+        for ex in db.query(VMBackupExemption).filter(
+            VMBackupExemption.vm_name.in_(vm_names_all),
+            VMBackupExemption.status.in_(["pending", "processed"]),
+        ).all():
+            exemptions[ex.vm_name] = ex
     items = []
     seen = set()
     for asset, vm in rows:
@@ -634,6 +643,22 @@ def _build_my_vms(db: Session, user: User, idx: _LinkIndex, scope: str = "self")
             "backup_requested_by_name": (
                 pending_reqs[vm.vm_name].requested_by_name if vm.vm_name in pending_reqs else ""
             ),
+            "backup_exemption_status": exemptions[vm.vm_name].status if vm.vm_name in exemptions else "",
+            "backup_exempted": vm.vm_name in exemptions,
+            "backup_exemption_marked_at": (
+                exemptions[vm.vm_name].marked_at.isoformat()
+                if vm.vm_name in exemptions and exemptions[vm.vm_name].marked_at else None
+            ),
+            "backup_exemption_marked_by_name": (
+                exemptions[vm.vm_name].marked_by_name if vm.vm_name in exemptions else ""
+            ),
+            "backup_exemption_processed_at": (
+                exemptions[vm.vm_name].processed_at.isoformat()
+                if vm.vm_name in exemptions and exemptions[vm.vm_name].processed_at else None
+            ),
+            "backup_exemption_processed_by_name": (
+                exemptions[vm.vm_name].processed_by_name if vm.vm_name in exemptions else ""
+            ),
             "backup": {
                 "has_backup": bk is not None,
                 "last_backup_time": last_backup.isoformat() if last_backup else None,
@@ -664,6 +689,8 @@ def _summarize_vms(items: list[dict]) -> dict:
         "alerts_total": sum(i["alerts"]["total"] for i in items),
         "alerts_unhandled": sum(i["alerts"]["unhandled"] for i in items),
         "backup_requested": sum(1 for i in items if i.get("backup_requested")),
+        "backup_exempted": sum(1 for i in items if i.get("backup_exempted")),
+        "backup_exemption_pending": sum(1 for i in items if i.get("backup_exemption_status") == "pending"),
         "deleted_vm": sum(1 for i in items if (i.get("source_status") or "active") == "deleted_in_vcenter"),
     }
 
@@ -1029,20 +1056,10 @@ def personal_overview(
     }
 
 
-@router.get("/my-vms")
-def list_my_vms(
-    search: str = Query("", max_length=128),
-    filter: str = Query("", max_length=32, description="backup/no_backup/qax/no_qax/alerts/no_alerts/backup_requested"),
-    vm_folder: str = Query("", max_length=512),
-    page: int = Query(1, ge=1),
-    size: int = Query(20, ge=1, le=200),
-    scope: str = Query("", max_length=16),
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    """我的虚拟机清单（筛选/搜索/文件夹分组/分页，按数据范围）。"""
+def _list_my_vms_impl(db: Session, current_user: User, search: str, filter: str,
+                      vm_folder: str, page: int, size: int, scope: str, permission_key: str):
     idx = _LinkIndex(db)
-    eff_scope = resolve_requested_scope(db, current_user, "task_overview", scope or None)
+    eff_scope = resolve_requested_scope(db, current_user, permission_key, scope or None)
     base_items = _build_my_vms(db, current_user, idx, eff_scope)
     summary = _summarize_vms(base_items)
 
@@ -1083,6 +1100,8 @@ def list_my_vms(
         all_items = [it for it in all_items if it["alerts"]["total"] == 0]
     elif filter == "backup_requested":
         all_items = [it for it in all_items if it.get("backup_requested")]
+    elif filter == "backup_exempted":
+        all_items = [it for it in all_items if it.get("backup_exempted")]
     total = len(all_items)
     start = (page - 1) * size
     return {
@@ -1093,6 +1112,37 @@ def list_my_vms(
         "summary": summary,
         "folders": folders,
     }
+
+
+
+@router.get("/my-vms")
+def list_my_vms(
+    search: str = Query("", max_length=128),
+    filter: str = Query("", max_length=32, description="backup/no_backup/qax/no_qax/alerts/no_alerts/backup_requested"),
+    vm_folder: str = Query("", max_length=512),
+    page: int = Query(1, ge=1),
+    size: int = Query(20, ge=1, le=200),
+    scope: str = Query("", max_length=16),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """待办任务内我的虚拟机清单（按待办任务数据范围）。"""
+    return _list_my_vms_impl(db, current_user, search, filter, vm_folder, page, size, scope, "task_overview")
+
+
+@my_assets_router.get("/vms")
+def my_assets_vms(
+    search: str = Query("", max_length=128),
+    filter: str = Query("", max_length=32, description="backup/no_backup/qax/no_qax/alerts/no_alerts/backup_requested"),
+    vm_folder: str = Query("", max_length=512),
+    page: int = Query(1, ge=1),
+    size: int = Query(20, ge=1, le=200),
+    scope: str = Query("", max_length=16),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """我的资产 · 我的虚拟机清单（按 my_vms 数据范围）。"""
+    return _list_my_vms_impl(db, current_user, search, filter, vm_folder, page, size, scope, "my_vms")
 
 
 def _serialize_alert(a: QianXinAlert) -> dict:
@@ -1143,20 +1193,9 @@ def _vm_visible_in_scope(db: Session, user: User, asset: AssetInventory, scope: 
     return (asset.department_id in allowed_depts) or (owner_dept in allowed_depts)
 
 
-@router.get("/vm-detail")
-def my_vm_detail(
-    vm_name: str = Query(..., min_length=1, max_length=255),
-    page: int = Query(1, ge=1),
-    size: int = Query(20, ge=1, le=200),
-    search: str = Query("", max_length=256),
-    level: str = Query("", max_length=32),
-    deal_status: int = Query(None),
-    scope: str = Query("", max_length=16),
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    """虚拟机详情：VM 信息 + 管理员/负责人 + 备份 + 椒图服务器 + 告警列表（按数据范围校验）。"""
-    eff_scope = resolve_requested_scope(db, current_user, "task_overview", scope or None)
+def _my_vm_detail_impl(db: Session, current_user: User, vm_name: str, page: int, size: int,
+                       search: str, level: str, deal_status, scope: str, permission_key: str):
+    eff_scope = resolve_requested_scope(db, current_user, permission_key, scope or None)
     asset = db.query(AssetInventory).filter(AssetInventory.vm_name == vm_name).first()
     if not asset:
         raise HTTPException(status_code=404, detail="未找到该虚拟机或无权查看")
@@ -1282,17 +1321,45 @@ def my_vm_detail(
     }
 
 
+
+@router.get("/vm-detail")
+def my_vm_detail(
+    vm_name: str = Query(..., min_length=1, max_length=255),
+    page: int = Query(1, ge=1),
+    size: int = Query(20, ge=1, le=200),
+    search: str = Query("", max_length=256),
+    level: str = Query("", max_length=32),
+    deal_status: int = Query(None),
+    scope: str = Query("", max_length=16),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """待办任务内虚拟机详情（按 task_overview 数据范围校验）。"""
+    return _my_vm_detail_impl(db, current_user, vm_name, page, size, search, level, deal_status, scope, "task_overview")
+
+
+@my_assets_router.get("/vm-detail")
+def my_assets_vm_detail(
+    vm_name: str = Query(..., min_length=1, max_length=255),
+    page: int = Query(1, ge=1),
+    size: int = Query(20, ge=1, le=200),
+    search: str = Query("", max_length=256),
+    level: str = Query("", max_length=32),
+    deal_status: int = Query(None),
+    scope: str = Query("", max_length=16),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """我的资产 · 虚拟机详情（按 my_vms 数据范围校验）。"""
+    return _my_vm_detail_impl(db, current_user, vm_name, page, size, search, level, deal_status, scope, "my_vms")
+
+
 class VMLocalRemarkBody(BaseModel):
     vm_name: str
     local_remark: str = ""
 
 
-@router.put("/vm-local-remark")
-def update_vm_local_remark(
-    body: VMLocalRemarkBody,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
+def _update_vm_local_remark_impl(body: VMLocalRemarkBody, db: Session, current_user: User):
     """虚拟机管理员（认领人）和系统管理员维护本地备注（Fernet 加密后存入 asset_inventory.local_remark）。"""
     vm_name = (body.vm_name or "").strip()
     if not vm_name:
@@ -1324,18 +1391,29 @@ def update_vm_local_remark(
     }
 
 
-@router.get("/vm-assets")
-def my_vm_assets(
-    vm_name: str = Query(..., min_length=1, max_length=255),
-    kind: str = Query(..., pattern="^(ports|processes|software)$"),
-    page: int = Query(1, ge=1),
-    size: int = Query(20, ge=1, le=200),
-    search: str = Query("", max_length=256),
+
+@router.put("/vm-local-remark")
+def update_vm_local_remark(
+    body: VMLocalRemarkBody,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    return _update_vm_local_remark_impl(body, db, current_user)
+
+
+@my_assets_router.put("/vm-local-remark")
+def my_assets_update_vm_local_remark(
+    body: VMLocalRemarkBody,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return _update_vm_local_remark_impl(body, db, current_user)
+
+
+def _my_vm_assets_impl(db: Session, current_user: User, vm_name: str, kind: str,
+                       page: int, size: int, search: str, permission_key: str):
     """我的虚拟机椒图资产详情：端口 / 进程 / 软件列表（按数据范围校验）。"""
-    eff_scope = resolve_requested_scope(db, current_user, "task_overview", None)
+    eff_scope = resolve_requested_scope(db, current_user, permission_key, None)
     asset = db.query(AssetInventory).filter(AssetInventory.vm_name == vm_name).first()
     if not _vm_visible_in_scope(db, current_user, asset, eff_scope):
         raise HTTPException(status_code=404, detail="未找到该虚拟机或无权查看")
@@ -1405,3 +1483,77 @@ def my_vm_assets(
         } for s in rows]
 
     return {"items": items, "total": total, "page": page, "size": size}
+
+
+@router.get("/vm-assets")
+def my_vm_assets(
+    vm_name: str = Query(..., min_length=1, max_length=255),
+    kind: str = Query(..., pattern="^(ports|processes|software)$"),
+    page: int = Query(1, ge=1),
+    size: int = Query(20, ge=1, le=200),
+    search: str = Query("", max_length=256),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return _my_vm_assets_impl(db, current_user, vm_name, kind, page, size, search, "task_overview")
+
+
+@my_assets_router.get("/vm-assets")
+def my_assets_vm_assets(
+    vm_name: str = Query(..., min_length=1, max_length=255),
+    kind: str = Query(..., pattern="^(ports|processes|software)$"),
+    page: int = Query(1, ge=1),
+    size: int = Query(20, ge=1, le=200),
+    search: str = Query("", max_length=256),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return _my_vm_assets_impl(db, current_user, vm_name, kind, page, size, search, "my_vms")
+
+
+@my_assets_router.get("/systems")
+def my_assets_systems(
+    scope: str = Query("", max_length=16),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """我的资产 · 我的信息系统（按 my_info_systems 数据范围统计）。"""
+    idx = _LinkIndex(db)
+    eff_scope = resolve_requested_scope(db, current_user, "my_info_systems", scope or None)
+    systems = _build_my_systems(db, current_user, idx, eff_scope)
+    return {
+        "data_scope": eff_scope,
+        "scope_options": get_scope_options(db, current_user, "my_info_systems"),
+        "my_systems": {
+            "summary": {
+                "total": len(systems),
+                "linked": sum(1 for s in systems if s["linked"]),
+                "unlinked": sum(1 for s in systems if not s["linked"]),
+            },
+            "items": systems,
+        },
+    }
+
+
+@my_assets_router.get("/domains")
+def my_assets_domains(
+    scope: str = Query("", max_length=16),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """我的资产 · 我的域名（按 my_domains 数据范围统计）。"""
+    idx = _LinkIndex(db)
+    eff_scope = resolve_requested_scope(db, current_user, "my_domains", scope or None)
+    domains = _build_my_domains(db, current_user, idx, eff_scope)
+    return {
+        "data_scope": eff_scope,
+        "scope_options": get_scope_options(db, current_user, "my_domains"),
+        "my_domains": {
+            "summary": {
+                "total": len(domains),
+                "linked": sum(1 for d in domains if d["linked"]),
+                "unlinked": sum(1 for d in domains if not d["linked"]),
+            },
+            "items": domains,
+        },
+    }

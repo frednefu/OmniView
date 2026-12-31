@@ -30,7 +30,7 @@
         <div class="perm-toolbar" v-if="activeRole && activeRole.code !== 'admin'">
           <el-button size="small" @click="setAll(true)">全选查看</el-button>
           <el-button size="small" @click="setAll(false)">全部清空</el-button>
-          <span class="scope-tip">提示：数据范围对拥有该菜单权限的角色生效，仪表盘与待办任务按范围统计，范围越小可见数据越少。</span>
+          <span class="scope-tip">提示：数据范围对拥有该菜单权限的角色生效，仪表盘、待办任务、我的申请、我的资产（我的信息系统/域名/虚拟机）均按所配置范围统计与过滤；范围越小可见数据越少。</span>
         </div>
         <el-table :data="catalog" stripe size="small" max-height="calc(100vh - 270px)">
           <el-table-column prop="group" label="权限分组" width="120" />

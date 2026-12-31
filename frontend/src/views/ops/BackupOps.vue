@@ -20,6 +20,13 @@
           <div class="summary-label">用户备份申请 · 优先处理</div>
         </div>
       </div>
+      <div class="summary-card exemption" @click="switchExemptions">
+        <div class="summary-icon exemption"><el-icon :size="18"><CircleCheck /></el-icon></div>
+        <div class="summary-info">
+          <div class="summary-value">{{ summary.backup_exemption_pending_total || 0 }}</div>
+          <div class="summary-label">无需备份申请 · 待处理 {{ summary.backup_exemption_processed_total || 0 }} 已处理</div>
+        </div>
+      </div>
       <div class="summary-card primary" @click="switchVms('required')">
         <div class="summary-icon primary"><el-icon :size="18"><Monitor /></el-icon></div>
         <div class="summary-info">
@@ -145,6 +152,83 @@
           </div>
         </el-tab-pane>
 
+        <!-- ═══════════ 无需备份（用户对已备份虚拟机标记，备份管理员撤销备份） ═══════════ -->
+        <el-tab-pane label="无需备份" name="exemptions">
+          <div class="filter-bar">
+            <el-input v-model="exemptionFilters.search" placeholder="搜索虚拟机 / IP / 标记人 / 部门 / 负责人" clearable style="width: 340px" @keyup.enter="searchExemptions" @clear="searchExemptions">
+              <template #prefix><el-icon><Search /></el-icon></template>
+            </el-input>
+            <el-select v-model="exemptionFilters.status" placeholder="处理状态" clearable style="width: 140px" @change="searchExemptions">
+              <el-option label="全部状态" value="" />
+              <el-option label="待处理" value="pending" />
+              <el-option label="已撤销备份" value="processed" />
+            </el-select>
+            <el-button type="primary" @click="searchExemptions">查询</el-button>
+            <el-button @click="resetExemptionFilters">重置</el-button>
+            <span class="total-hint">共 {{ exemptionPage.total }} 条无需备份记录</span>
+          </div>
+          <el-table :data="exemptionPage.items" stripe v-loading="loadingExemptions" style="width: 100%" row-key="exemption_id">
+            <template #empty><el-empty description="暂无用户标记的无需备份虚拟机" :image-size="70" /></template>
+            <el-table-column label="标记信息" width="155">
+              <template #default="{ row }">
+                <div class="strong-name">{{ row.marked_by_name || '-' }}</div>
+                <div class="sub-line">{{ formatTs(row.marked_at) }}</div>
+              </template>
+            </el-table-column>
+            <el-table-column label="虚拟机" min-width="205" show-overflow-tooltip>
+              <template #default="{ row }">
+                <div class="strong-name">{{ row.vm_name }}</div>
+                <div class="sub-line">{{ row.ip_address || '-' }} · {{ row.os_name || '-' }}</div>
+                <div class="sub-line">
+                  <el-tag size="small" :type="row.power_state === 'poweredOn' ? 'success' : 'info'" effect="plain">{{ powerLabel(row.power_state) }}</el-tag>
+                  <span class="sub-inline">{{ row.vm_folder || '-' }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="所属部门 / 负责人" min-width="150" show-overflow-tooltip>
+              <template #default="{ row }">
+                <div>{{ row.department_name || '-' }}</div>
+                <div class="sub-line">{{ row.owner_name || '-' }}<span v-if="row.owner_gh">({{ row.owner_gh }})</span></div>
+              </template>
+            </el-table-column>
+            <el-table-column label="关联系统 / 管理员" min-width="170" show-overflow-tooltip>
+              <template #default="{ row }">
+                <div>{{ row.system_names || '-' }}</div>
+                <div class="sub-line">{{ row.system_managers || '-' }}</div>
+              </template>
+            </el-table-column>
+            <el-table-column label="备份情况" min-width="170">
+              <template #default="{ row }">
+                <template v-if="row.has_backup">
+                  <div>{{ formatTs(row.last_completed_time || row.last_run_time) }}</div>
+                  <div class="sub-line">{{ row.backup_versions }} 个版本 · {{ formatGb(row.vm_size_gb) }} · {{ row.backup_type_label }}</div>
+                </template>
+                <span v-else class="text-muted">无备份记录</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="处理状态" width="180">
+              <template #default="{ row }">
+                <el-tag :type="row.exemption_status === 'pending' ? 'warning' : 'info'" size="small">{{ row.exemption_status_label }}</el-tag>
+                <template v-if="row.exemption_status === 'processed'">
+                  <div class="sub-line">{{ row.processed_by_name || '-' }} · {{ formatTs(row.processed_at) }}</div>
+                </template>
+                <div v-if="row.exemption_remark" class="sub-line ellipsis" :title="row.exemption_remark">{{ row.exemption_remark }}</div>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="170" fixed="right" align="center">
+              <template #default="{ row }">
+                <el-button v-if="row.vm_id" link type="primary" size="small" :icon="View" @click="openVmDetail(row)">详情</el-button>
+                <el-button v-if="row.exemption_status === 'pending'" link type="danger" size="small" :icon="Warning" :loading="exemptionSendingId === row.exemption_id" @click="processExemption(row)">撤销备份</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+          <div class="pagination-wrap" v-if="exemptionPage.total > 0">
+            <el-pagination v-model:current-page="exemptionPage.page" v-model:page-size="exemptionPage.size" :total="exemptionPage.total"
+              :page-sizes="[10, 20, 50, 100]" layout="total, sizes, prev, pager, next" background
+              @size-change="searchExemptions" @current-change="fetchExemptions" />
+          </div>
+        </el-tab-pane>
+
         <!-- ═══════════ 虚拟机备份状态 ═══════════ -->
         <el-tab-pane label="虚拟机备份状态" name="vms">
           <div class="filter-bar">
@@ -154,6 +238,8 @@
             <el-select v-model="vmFilters.status" placeholder="备份状态" clearable style="width: 140px" @change="searchVms">
               <el-option label="全部状态" value="" />
               <el-option label="已申请备份" value="backup_requested" />
+              <el-option label="已标记无需备份" value="backup_exempted" />
+              <el-option label="无需备份" value="no_need" />
               <el-option label="存在问题" value="issue" />
               <el-option label="应备份" value="required" />
               <el-option label="正常" value="normal" />
@@ -178,6 +264,13 @@
                 <div v-if="row.backup_requested" class="request-line">
                   <el-tag type="warning" size="small" effect="dark">已申请备份</el-tag>
                   <span class="sub-inline">{{ row.backup_requested_by_name || '' }}</span>
+                </div>
+                <div v-if="row.backup_exemption_pending" class="request-line">
+                  <el-tag type="warning" size="small">已标记无需备份</el-tag>
+                  <span class="sub-inline">{{ row.backup_exemption_marked_by_name || '' }}</span>
+                </div>
+                <div v-else-if="row.backup_exemption_processed" class="request-line">
+                  <el-tag type="info" size="small" effect="dark">无需备份（已撤销备份）</el-tag>
                 </div>
                 <div v-if="row.status_reason" class="sub-line ellipsis" :title="row.status_reason">{{ row.status_reason }}</div>
               </template>
@@ -486,6 +579,22 @@
             style="margin-bottom: 12px"
           />
           <el-alert
+            v-if="detail.item.backup_exemption_processed"
+            :title="`无需备份：用户 ${detail.item.backup_exemption_marked_by_name || '-'} 于 ${formatTs(detail.item.backup_exemption_marked_at)} 标记无需备份，备份管理员 ${detail.item.backup_exemption_processed_by_name || '-'} 已撤销备份（${formatTs(detail.item.backup_exemption_processed_at)}）`"
+            type="info"
+            :closable="false"
+            show-icon
+            style="margin-bottom: 12px"
+          />
+          <el-alert
+            v-else-if="detail.item.backup_exemption_pending"
+            :title="`无需备份申请：用户 ${detail.item.backup_exemption_marked_by_name || '-'} 于 ${formatTs(detail.item.backup_exemption_marked_at)} 标记该虚拟机无需备份，等待备份管理员处理撤销备份`"
+            type="warning"
+            :closable="false"
+            show-icon
+            style="margin-bottom: 12px"
+          />
+          <el-alert
             v-if="detail.item.backup_status !== 'normal'"
             :title="`${detail.item.status_label}：${detail.item.status_reason || '-'}`"
             :type="detail.item.backup_status === 'not_required' ? 'info' : detail.item.backup_status === 'overdue' ? 'warning' : 'error'"
@@ -567,7 +676,7 @@
 <script setup>
 import { ref, reactive, computed, onMounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   Refresh, Search, View, Monitor, Warning, CircleCheck, Clock,
   FolderOpened, Coin, Tickets,
@@ -589,6 +698,11 @@ const deptTree = ref([])
 const requestFilters = reactive({ search: '' })
 const requestPage = reactive({ items: [], total: 0, page: 1, size: 20 })
 const loadingRequests = ref(false)
+
+const exemptionFilters = reactive({ search: '', status: '' })
+const exemptionPage = reactive({ items: [], total: 0, page: 1, size: 20 })
+const loadingExemptions = ref(false)
+const exemptionSendingId = ref(null)
 
 const vmFilters = reactive({ search: '', status: '', power_state: '' })
 const vmPage = reactive({ items: [], total: 0, page: 1, size: 20 })
@@ -712,6 +826,51 @@ function switchRequests() {
   activeTab.value = 'requests'
   requestPage.page = 1
   fetchRequests()
+}
+
+async function fetchExemptions() {
+  loadingExemptions.value = true
+  try {
+    const { data } = await api.get('/ops/backup/exemptions', {
+      params: {
+        page: exemptionPage.page, size: exemptionPage.size,
+        search: exemptionFilters.search || '', status: exemptionFilters.status || '',
+      },
+    })
+    exemptionPage.items = data.items || []
+    exemptionPage.total = data.total || 0
+    if (data.summary) summary.value = data.summary
+  } catch (e) {
+    showActionError(e, '加载无需备份列表失败')
+  } finally {
+    loadingExemptions.value = false
+  }
+}
+function searchExemptions() { exemptionPage.page = 1; fetchExemptions() }
+function resetExemptionFilters() { exemptionFilters.search = ''; exemptionFilters.status = ''; searchExemptions() }
+function switchExemptions() {
+  activeTab.value = 'exemptions'
+  exemptionPage.page = 1
+  fetchExemptions()
+}
+async function processExemption(row) {
+  try {
+    await ElMessageBox.confirm(
+      `确定撤销虚拟机「${row.vm_name}」的备份并标记为无需备份吗？请在鼎甲备份系统中同步撤销实际备份任务。`,
+      '撤销备份确认',
+      { type: 'warning', confirmButtonText: '撤销备份', cancelButtonText: '取消' },
+    )
+  } catch { return }
+  exemptionSendingId.value = row.exemption_id
+  try {
+    const { data } = await api.post(`/ops/backup/exemptions/${row.exemption_id}/revoke-backup`)
+    ElMessage.success(data.message || '已撤销备份')
+    await Promise.all([fetchOverview(), fetchExemptions(), fetchVms(), fetchRecords()])
+  } catch (e) {
+    showActionError(e, '撤销备份失败')
+  } finally {
+    exemptionSendingId.value = null
+  }
 }
 
 async function fetchVms() {
@@ -843,6 +1002,7 @@ async function saveRules() {
 async function refreshAll() {
   await fetchOverview()
   if (activeTab.value === 'requests') await fetchRequests()
+  else if (activeTab.value === 'exemptions') await fetchExemptions()
   else if (activeTab.value === 'records') await fetchRecords()
   else if (activeTab.value === 'versions') await fetchVersions()
   else await fetchVms()
@@ -850,6 +1010,7 @@ async function refreshAll() {
 
 watch(activeTab, (tab) => {
   if (tab === 'requests' && requestPage.items.length === 0) fetchRequests()
+  else if (tab === 'exemptions' && exemptionPage.items.length === 0) fetchExemptions()
   else if (tab === 'vms' && vmPage.items.length === 0) fetchVms()
   else if (tab === 'records' && recordPage.items.length === 0) fetchRecords()
   else if (tab === 'versions' && versionPage.items.length === 0) fetchVersions()
@@ -879,6 +1040,7 @@ onMounted(async () => {
 }
 .summary-card:hover { transform: translateY(-1px); box-shadow: 0 6px 16px rgba(15, 23, 42, .06); border-color: var(--color-primary); }
 .summary-card.request { border-color: rgba(245, 158, 11, .35); background: linear-gradient(135deg, rgba(245, 158, 11, .08), var(--color-bg-card)); }
+.summary-card.exemption { border-color: rgba(99, 102, 241, .3); background: linear-gradient(135deg, rgba(99, 102, 241, .07), var(--color-bg-card)); }
 .summary-card.primary { border-color: rgba(15, 118, 110, .25); }
 .summary-card.danger { border-color: rgba(239, 68, 68, .2); }
 .summary-card.warning { border-color: rgba(245, 158, 11, .25); }
@@ -891,6 +1053,7 @@ onMounted(async () => {
 .summary-icon.warning { background: rgba(245, 158, 11, .14); color: #d97706; }
 .summary-icon.success { background: rgba(16, 185, 129, .12); color: #059669; }
 .summary-icon.request { background: rgba(245, 158, 11, .16); color: #d97706; }
+.summary-icon.exemption { background: rgba(99, 102, 241, .14); color: #6366f1; }
 .summary-info { min-width: 0; }
 .summary-value { font-size: 18px; font-weight: 800; line-height: 1.15; color: var(--color-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .summary-label { font-size: 10px; color: var(--color-text-secondary); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

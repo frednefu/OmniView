@@ -9,19 +9,27 @@ export function getPersonalOverview() {
 }
 
 export function getMyVMs(params) {
-  return api.get('/task-overview/my-vms', { params }).then(r => r.data)
+  return api.get('/my-assets/vms', { params }).then(r => r.data)
 }
 
 export function getMyVMDetail(params) {
-  return api.get('/task-overview/vm-detail', { params }).then(r => r.data)
+  return api.get('/my-assets/vm-detail', { params }).then(r => r.data)
 }
 
 export function updateVMLocalRemark(data) {
-  return api.put('/task-overview/vm-local-remark', data).then(r => r.data)
+  return api.put('/my-assets/vm-local-remark', data).then(r => r.data)
 }
 
 export function getMyVMAssets(params) {
-  return api.get('/task-overview/vm-assets', { params }).then(r => r.data)
+  return api.get('/my-assets/vm-assets', { params }).then(r => r.data)
+}
+
+export function getMyAssetsSystems(params) {
+  return api.get('/my-assets/systems', { params }).then(r => r.data)
+}
+
+export function getMyAssetsDomains(params) {
+  return api.get('/my-assets/domains', { params }).then(r => r.data)
 }
 
 // 资产关联（复用 /monitor/link 关联数据）

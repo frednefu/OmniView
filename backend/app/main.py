@@ -102,10 +102,19 @@ async def lifespan(app: FastAPI):
     except Exception:
         pass
     _migrate_columns("qax_devices", [("last_alert_count", "INTEGER DEFAULT 0")])
-    # 虚拟机备份申请表
+    # 虚拟机备份申请表与无需备份标记表
     try:
         from app.models.vm_backup_request import VMBackupRequest
-        Base.metadata.create_all(bind=engine, tables=[VMBackupRequest.__table__])
+        from app.models.vm_backup_exemption import VMBackupExemption
+        Base.metadata.create_all(bind=engine, tables=[VMBackupRequest.__table__, VMBackupExemption.__table__])
+    except Exception:
+        pass
+    # 虚拟机申请流程相关表（供应链联系人、申请单、流程日志）
+    try:
+        from app.models.vm_application import SupplyChainContact, VMApplication, VMApplicationLog
+        Base.metadata.create_all(bind=engine, tables=[
+            SupplyChainContact.__table__, VMApplication.__table__, VMApplicationLog.__table__,
+        ])
     except Exception:
         pass
     # 告警短信发送事件/记录表
@@ -362,6 +371,18 @@ def _resolve_permission_key(method: str, path: str):
         return "alert_sms"
     if p.startswith("/ops/backup"):
         return "backup_ops"
+    if p.startswith("/ops/vm-apply-config"):
+        return "vm_apply_config"
+    if p.startswith("/ops/vm"):
+        return "vm_ops"
+    if p.startswith("/my-applications"):
+        return "my_applications"
+    if p.startswith("/my-assets/systems"):
+        return "my_info_systems"
+    if p.startswith("/my-assets/domains"):
+        return "my_domains"
+    if p.startswith("/my-assets/vm"):
+        return "my_vms"
     if p.startswith("/ops/dns"):
         return "dns_ops"
     if p.startswith("/ops/f5"):
@@ -475,6 +496,39 @@ async def rbac_permission_middleware(request: Request, call_next):
                     else:
                         # 查看 / 编辑 / 删除三项权限相互独立，按对应权限校验
                         allowed = bool(p and p.get(action))
+                    # 虚拟机申请流程中可复用供应链维护功能（新增/补充单位与联系人），
+                    # 具备我的申请权限的用户也可访问供应链维护接口（数据归属规则仍由接口内部校验）。
+                    _sc_blocked = (
+                        path.startswith("/api/info-systems/supply-chain/import")
+                        or path.startswith("/api/info-systems/supply-chain/export")
+                        or path.startswith("/api/info-systems/supply-chain/batch-delete")
+                        or path.startswith("/api/info-systems/supply-chain/names")
+                        or path.startswith("/api/info-systems/supply-chain-refs")
+                    )
+                    if (not allowed and key == "supply_chain" and action in ("view", "edit")
+                            and method in ("GET", "POST", "PUT")
+                            and path.startswith("/api/info-systems/supply-chain")
+                            and not _sc_blocked):
+                        p2 = perms.get("my_applications")
+                        allowed = bool(p2 and p2.get(action))
+                    # 「我的虚拟机」页面复用资产操作接口：具备 my_vms 对应权限（编辑/删除）也可执行
+                    if not allowed and key == "assets" and action in ("edit", "delete") and method in ("POST", "PUT", "DELETE"):
+                        _my_vm_asset_paths = (
+                            "/api/assets/revoke", "/api/assets/batch-cancel", "/api/assets/batch-uncancel",
+                            "/api/assets/assign", "/api/assets/batch-delete",
+                            "/api/assets/backup-request", "/api/assets/backup-exemption",
+                        )
+                        if any(path == x or path.startswith(x + "/") for x in _my_vm_asset_paths):
+                            p2 = perms.get("my_vms")
+                            allowed = bool(p2 and p2.get(action))
+                        elif path == "/api/assets/domain-revoke":
+                            p2 = perms.get("my_domains")
+                            allowed = bool(p2 and p2.get("edit"))
+                    # 「我的信息系统」页面撤销认领复用信息系统批量撤销接口
+                    if (not allowed and key == "info_systems" and action == "edit"
+                            and path == "/api/info-systems/batch-revoke"):
+                        p2 = perms.get("my_info_systems")
+                        allowed = bool(p2 and p2.get("edit"))
                     request.state.rbac_allowed = allowed
                     request.state.rbac_key = key
                     request.state.rbac_action = action

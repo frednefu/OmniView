@@ -12,7 +12,11 @@ from app.models.user import User, UserRole as LegacyUserRole
 # ── 统一菜单/页面权限目录 ──
 PERMISSION_CATALOG = [
     {"key": "dashboard", "name": "仪表盘", "group": "工作台", "data_scoped": False},
-    {"key": "task_overview", "name": "待办任务", "group": "工作台", "data_scoped": False},
+    {"key": "task_overview", "name": "待办任务", "group": "工作台", "data_scoped": True},
+    {"key": "my_applications", "name": "我的申请", "group": "工作台", "data_scoped": True},
+    {"key": "my_info_systems", "name": "我的信息系统", "group": "我的资产", "data_scoped": True},
+    {"key": "my_domains", "name": "我的域名", "group": "我的资产", "data_scoped": True},
+    {"key": "my_vms", "name": "我的虚拟机", "group": "我的资产", "data_scoped": True},
     {"key": "asset_profile", "name": "资产画像", "group": "工作台", "data_scoped": False},
     {"key": "monitor_overview", "name": "监控总览", "group": "系统监控", "data_scoped": False},
     {"key": "monitor_link", "name": "资产关联", "group": "系统监控", "data_scoped": False},
@@ -29,6 +33,8 @@ PERMISSION_CATALOG = [
     {"key": "security_ops", "name": "安全运维", "group": "系统运维"},
     {"key": "alert_sms", "name": "告警短信", "group": "系统运维", "data_scoped": False},
     {"key": "backup_ops", "name": "备份运维", "group": "系统运维", "data_scoped": False},
+    {"key": "vm_ops", "name": "虚拟机运维", "group": "系统运维", "data_scoped": False},
+    {"key": "vm_apply_config", "name": "虚拟机申请参数配置", "group": "系统运维", "data_scoped": False},
     {"key": "switches", "name": "交换机管理", "group": "集成管理", "data_scoped": False},
     {"key": "vcenters", "name": "vCenter管理", "group": "集成管理", "data_scoped": False},
     {"key": "f5", "name": "F5管理", "group": "集成管理"},
@@ -128,9 +134,9 @@ DEFAULT_ROLES = [
     {
         "code": "vm_admin", "name": "虚拟机系统管理员", "description": "管理虚拟化平台及虚拟机资产", "sort_order": 22, "builtin": True,
         "perms": _perms(
-            ["dashboard", "task_overview", "asset_profile", "monitor_overview", "monitor_link",
-             "assets", "info_systems", "vcenters", "qax", "scan_monitor", "scan_logs", "history"],
-            edit_keys=["assets", "info_systems", "monitor_link", "vcenters"],
+            ["dashboard", "task_overview", "my_applications", "asset_profile", "monitor_overview", "monitor_link",
+             "assets", "info_systems", "vcenters", "qax", "vm_ops", "vm_apply_config", "scan_monitor", "scan_logs", "history"],
+            edit_keys=["assets", "info_systems", "monitor_link", "vcenters", "vm_ops", "vm_apply_config"],
             delete_keys=["assets", "vcenters"],
             scope="all",
         ),
@@ -300,6 +306,85 @@ def seed_rbac(db: Session):
                     ).first()
                     if not exists:
                         db.add(RolePermission(role_id=role.id, permission_key="backup_ops", **_pdef))
+                db.add(SystemSetting(key=flag_key, value="1"))
+                db.commit()
+        except Exception:
+            db.rollback()
+        # 一次性迁移：新增我的申请(my_applications)、虚拟机运维(vm_ops)、虚拟机申请参数配置(vm_apply_config)
+        try:
+            from app.models.system_setting import SystemSetting
+            flag_key = "rbac_migration_vm_apply_workflow_v1"
+            if not db.query(SystemSetting).filter(SystemSetting.key == flag_key).first():
+                roles_map = {r.code: r for r in db.query(Role).all()}
+                # 所有角色均可使用「我的申请」（查看/发起申请）
+                for role in roles_map.values():
+                    exists = db.query(RolePermission).filter(
+                        RolePermission.role_id == role.id,
+                        RolePermission.permission_key == "my_applications",
+                    ).first()
+                    if not exists:
+                        db.add(RolePermission(
+                            role_id=role.id, permission_key="my_applications",
+                            can_view=True, can_edit=True, can_delete=False, data_scope="all",
+                        ))
+                # 管理员/虚拟机系统管理员可管理虚拟机运维与申请参数配置
+                for code, perm_key, can_delete in (
+                    ("admin", "vm_ops", True),
+                    ("vm_admin", "vm_ops", False),
+                    ("admin", "vm_apply_config", True),
+                    ("vm_admin", "vm_apply_config", False),
+                ):
+                    role = roles_map.get(code)
+                    if not role:
+                        continue
+                    exists = db.query(RolePermission).filter(
+                        RolePermission.role_id == role.id,
+                        RolePermission.permission_key == perm_key,
+                    ).first()
+                    if not exists:
+                        db.add(RolePermission(
+                            role_id=role.id, permission_key=perm_key,
+                            can_view=True, can_edit=True, can_delete=can_delete, data_scope="all",
+                        ))
+                db.add(SystemSetting(key=flag_key, value="1"))
+                db.commit()
+        except Exception:
+            db.rollback()
+        # 一次性迁移：我的资产页面独立授权（我的信息系统/我的域名/我的虚拟机），
+        # 并按角色待办任务数据范围初始化「我的申请/我的资产」数据范围（本人/本部门/本单位/全校）。
+        try:
+            from app.models.system_setting import SystemSetting
+            flag_key = "rbac_migration_my_assets_perms_v1"
+            if not db.query(SystemSetting).filter(SystemSetting.key == flag_key).first():
+                roles_map = {r.code: r for r in db.query(Role).all()}
+                role_default = {
+                    "admin": "all", "dept_admin": "dept", "unit_admin": "unit", "user": "self",
+                }
+                for role in roles_map.values():
+                    to_row = db.query(RolePermission).filter(
+                        RolePermission.role_id == role.id,
+                        RolePermission.permission_key == "task_overview",
+                    ).first()
+                    scope = role_default.get(role.code) or ((to_row.data_scope if to_row else "") or "self")
+                    if scope not in SCOPES:
+                        scope = "self"
+                    for key in ("my_applications", "my_info_systems", "my_domains", "my_vms"):
+                        row = db.query(RolePermission).filter(
+                            RolePermission.role_id == role.id,
+                            RolePermission.permission_key == key,
+                        ).first()
+                        if row:
+                            # 旧迁移曾把所有角色 my_applications 默认设为 all，这里按角色级别校正默认范围
+                            if key == "my_applications" and role.code in role_default:
+                                row.data_scope = scope
+                            if not (row.can_view or row.can_edit or row.can_delete):
+                                row.can_view = True
+                                row.can_edit = True
+                        else:
+                            db.add(RolePermission(
+                                role_id=role.id, permission_key=key,
+                                can_view=True, can_edit=True, can_delete=False, data_scope=scope,
+                            ))
                 db.add(SystemSetting(key=flag_key, value="1"))
                 db.commit()
         except Exception:
@@ -620,13 +705,20 @@ def get_scope_visible_dept_ids(db: Session, user: User, scope: str | None) -> se
 
 
 def can_manage_scoped_asset(db: Session, user: User, department_id=None, owner_user_id=None,
-                            permission_key: str = "assets") -> bool:
+                            permission_key: str = "assets", alt_permission_key: str | None = None) -> bool:
     """判断当前用户能否管理某条直接资产（虚拟机等）：本人、管理员或处于其数据范围部门内。"""
     if is_active_admin(user):
         return True
     if owner_user_id is not None and int(owner_user_id) == int(user.id):
         return True
-    scope = get_data_scope(db, user, permission_key) or "self"
+    scopes = []
+    for key in (permission_key, alt_permission_key):
+        if not key:
+            continue
+        sc = get_data_scope(db, user, key)
+        if sc:
+            scopes.append(sc)
+    scope = max(scopes, key=lambda s: _SCOPE_RANK.get(s, 1)) if scopes else "self"
     if scope == "self":
         return False
     if scope == "all":

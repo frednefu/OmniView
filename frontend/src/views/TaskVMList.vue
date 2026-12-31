@@ -21,6 +21,9 @@
       <div class="summary-chip" :class="{ active: filter === 'backup_requested' }" @click="setFilter('backup_requested')">
         已申请备份 <b class="c-purple">{{ summary.backup_requested || 0 }}</b>
       </div>
+      <div class="summary-chip" :class="{ active: filter === 'backup_exempted' }" @click="setFilter('backup_exempted')">
+        无需备份 <b class="c-purple">{{ summary.backup_exempted || 0 }}</b>
+      </div>
       <div class="summary-chip" :class="{ active: filter === 'qax' }" @click="setFilter('qax')">
         已装椒图 <b class="c-purple">{{ summary.qax_installed || 0 }}</b>
       </div>
@@ -96,6 +99,8 @@
           <el-button v-if="canAssign" size="small" type="primary" :icon="UserFilled" :disabled="selectedVMNames.length === 0" @click="openAssignDialog">指派</el-button>
           <el-button v-if="canEdit" size="small" type="success" plain :icon="FolderOpened" :disabled="requestableSelectedCount === 0" @click="handleBackupRequest">申请备份</el-button>
           <el-button v-if="canEdit" size="small" :icon="RefreshLeft" :disabled="requestedSelectedCount === 0" @click="handleBackupRequestRevoke">撤销申请备份</el-button>
+          <el-button v-if="canEdit" size="small" type="info" plain :icon="CircleCheck" :disabled="noNeedEligibleSelectedCount === 0" @click="handleMarkNoNeed">无需备份</el-button>
+          <el-button v-if="canEdit" size="small" :icon="RefreshLeft" :disabled="pendingExemptionSelectedCount === 0" @click="handleCancelNoNeed">撤销无需备份</el-button>
           <el-button v-if="canDelete" size="small" type="danger" :icon="Delete" :disabled="deletableSelectedCount === 0" @click="handleDeleteSelected">删除已删除VM</el-button>
         </div>
 
@@ -156,15 +161,21 @@
           <el-table-column v-if="isColVisible('used_gb')" label="已用空间" width="92">
             <template #default="{ row }">{{ row.used_gb != null ? row.used_gb + 'G' : '-' }}</template>
           </el-table-column>
-          <el-table-column v-if="isColVisible('backup')" label="备份状态" width="160">
+          <el-table-column v-if="isColVisible('backup')" label="备份状态" width="175">
             <template #default="{ row }">
-              <template v-if="row.backup.has_backup">
-                <el-tag :type="row.backup.stale ? 'warning' : 'success'" size="small">{{ row.backup.stale ? '备份过期' : '已备份' }}</el-tag>
-                <span v-if="row.backup.last_backup_time" class="sub-text">{{ formatDate(row.backup.last_backup_time) }}</span>
-                <div v-if="row.backup_requested" class="sub-text" style="margin-left:0">已申请备份</div>
+              <template v-if="row.backup_exemption_status === 'processed'">
+                <el-tag type="info" size="small" effect="dark">无需备份</el-tag>
+                <div class="sub-text" style="margin-left:0">备份管理员已撤销备份</div>
               </template>
               <template v-else>
-                <el-tag type="danger" size="small">未备份</el-tag>
+                <template v-if="row.backup.has_backup">
+                  <el-tag :type="row.backup.stale ? 'warning' : 'success'" size="small">{{ row.backup.stale ? '备份过期' : '已备份' }}</el-tag>
+                  <span v-if="row.backup.last_backup_time" class="sub-text">{{ formatDate(row.backup.last_backup_time) }}</span>
+                </template>
+                <template v-else>
+                  <el-tag type="danger" size="small">未备份</el-tag>
+                </template>
+                <div v-if="row.backup_exemption_status === 'pending'" class="sub-text" style="margin-left:0;color:#b45309">已标记无需备份，待处理</div>
                 <div v-if="row.backup_requested" class="sub-text" style="margin-left:0">已申请备份</div>
               </template>
             </template>
@@ -270,7 +281,7 @@
 import { ref, reactive, computed, onMounted, watch, nextTick } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import {
-  ArrowLeft, View, Search, RefreshLeft, Delete, UserFilled, FolderOpened, Folder, Warning, Setting,
+  ArrowLeft, View, Search, RefreshLeft, Delete, UserFilled, FolderOpened, Folder, Warning, Setting, CircleCheck,
 } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/store/auth'
 import { getMyVMs } from '@/api/task-overview'
@@ -375,12 +386,14 @@ const selectedFolder = ref('')
 const vmTableRef = ref(null)
 const selectedVMs = ref([])
 const selectedVMNames = computed(() => selectedVMs.value.map(v => v.vm_name))
-const canEdit = computed(() => authStore.can('assets', 'edit'))
-const canDelete = computed(() => authStore.can('assets', 'delete'))
+const canEdit = computed(() => authStore.can('my_vms', 'edit') || authStore.can('assets', 'edit'))
+const canDelete = computed(() => authStore.can('my_vms', 'delete') || authStore.can('assets', 'delete'))
 const canAssign = computed(() => canEdit.value && (authStore.isAdmin || authStore.isDeptAdmin || authStore.can('accounts', 'view')))
 const deletableSelectedCount = computed(() => selectedVMs.value.filter(v => v.source_status === 'deleted_in_vcenter').length)
 const requestableSelectedCount = computed(() => selectedVMs.value.filter(v => !v.backup_requested).length)
 const requestedSelectedCount = computed(() => selectedVMs.value.filter(v => v.backup_requested).length)
+const noNeedEligibleSelectedCount = computed(() => selectedVMs.value.filter(v => v.backup?.has_backup && !v.backup_exempted).length)
+const pendingExemptionSelectedCount = computed(() => selectedVMs.value.filter(v => v.backup_exemption_status === 'pending').length)
 
 const assignVisible = ref(false)
 const assignSubmitting = ref(false)
@@ -621,6 +634,48 @@ async function handleBackupRequestRevoke() {
     ElMessage.success(res.data?.message || '已撤销申请备份')
     await afterAction()
   } catch (e) { showErr(e, '撤销申请备份失败') }
+}
+
+async function handleMarkNoNeed() {
+  const targets = selectedVMs.value.filter(v => v.backup?.has_backup && !v.backup_exempted)
+  if (!targets.length) {
+    ElMessage.warning('请选择已经备份且尚未标记无需备份的虚拟机')
+    return
+  }
+  const names = targets.slice(0, 6).map(v => v.vm_name).join('、')
+  const more = targets.length > 6 ? ` 等 ${targets.length} 台` : ''
+  try {
+    await ElMessageBox.confirm(
+      `确定将「${names}」${more}标记为无需备份吗？标记后备份管理员将在「备份运维」中看到并及时处理、撤销备份。`,
+      '无需备份确认',
+      { type: 'warning', confirmButtonText: '确定标记', cancelButtonText: '取消' },
+    )
+  } catch { return }
+  try {
+    const res = await api.post('/assets/backup-exemption', { vm_ids: targets.map(v => v.vm_id) })
+    ElMessage.success(res.data?.message || '已标记无需备份')
+    await afterAction()
+  } catch (e) { showErr(e, '标记无需备份失败') }
+}
+
+async function handleCancelNoNeed() {
+  const targets = selectedVMs.value.filter(v => v.backup_exemption_status === 'pending')
+  if (!targets.length) {
+    ElMessage.warning('所选虚拟机没有待处理的无需备份标记')
+    return
+  }
+  const names = targets.slice(0, 6).map(v => v.vm_name).join('、')
+  const more = targets.length > 6 ? ` 等 ${targets.length} 台` : ''
+  try {
+    await ElMessageBox.confirm(`确定撤销「${names}」${more}的无需备份标记吗？`, '撤销无需备份确认', {
+      type: 'warning', confirmButtonText: '确定撤销', cancelButtonText: '取消',
+    })
+  } catch { return }
+  try {
+    const res = await api.post('/assets/backup-exemption/revoke', { vm_ids: targets.map(v => v.vm_id) })
+    ElMessage.success(res.data?.message || '已撤销无需备份标记')
+    await afterAction()
+  } catch (e) { showErr(e, '撤销无需备份失败') }
 }
 
 async function handleDeleteSelected() {

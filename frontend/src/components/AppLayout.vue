@@ -27,20 +27,24 @@
           <el-icon><List /></el-icon>
           <span>待办任务</span>
         </el-menu-item>
-        <el-sub-menu v-if="can('task_overview')" index="my-assets-menu">
+        <el-menu-item v-if="can('my_applications')" index="/my-applications">
+          <el-icon><Document /></el-icon>
+          <span>我的申请</span>
+        </el-menu-item>
+        <el-sub-menu v-if="can('my_info_systems') || can('my_domains') || can('my_vms')" index="my-assets-menu">
           <template #title>
             <el-icon><FolderOpened /></el-icon>
             <span>我的资产</span>
           </template>
-          <el-menu-item index="/task-overview/systems">
+          <el-menu-item v-if="can('my_info_systems')" index="/task-overview/systems">
             <el-icon><DataBoard /></el-icon>
             <span>我的信息系统</span>
           </el-menu-item>
-          <el-menu-item index="/task-overview/domains">
+          <el-menu-item v-if="can('my_domains')" index="/task-overview/domains">
             <el-icon><Link /></el-icon>
             <span>我的域名</span>
           </el-menu-item>
-          <el-menu-item index="/task-overview/vms">
+          <el-menu-item v-if="can('my_vms')" index="/task-overview/vms">
             <el-icon><Monitor /></el-icon>
             <span>我的虚拟机</span>
           </el-menu-item>
@@ -96,7 +100,7 @@
           </el-menu-item>
         </el-sub-menu>
 
-        <el-sub-menu v-if="can('f5_ops') || can('dns_ops') || can('security_ops') || can('alert_sms') || can('backup_ops')" index="/sys/ops">
+        <el-sub-menu v-if="can('f5_ops') || can('dns_ops') || can('security_ops') || can('alert_sms') || can('backup_ops') || can('vm_ops') || can('vm_apply_config')" index="/sys/ops">
           <template #title>
             <el-icon><Setting /></el-icon>
             <span>系统运维</span>
@@ -120,6 +124,14 @@
           <el-menu-item v-if="can('backup_ops')" index="/sys/ops/backup">
             <el-icon><FolderOpened /></el-icon>
             <span>备份运维</span>
+          </el-menu-item>
+          <el-menu-item v-if="can('vm_ops')" index="/sys/ops/vm">
+            <el-icon><Monitor /></el-icon>
+            <span>虚拟机运维</span>
+          </el-menu-item>
+          <el-menu-item v-if="can('vm_apply_config')" index="/sys/ops/vm-apply-config">
+            <el-icon><Setting /></el-icon>
+            <span>虚拟机申请参数配置</span>
           </el-menu-item>
         </el-sub-menu>
 
@@ -376,6 +388,8 @@ const pageTitle = computed(() => {
     '/task-overview': '待办任务',
     '/task-overview/vms': '我的虚拟机',
     '/task-overview/vm': '虚拟机详情',
+    '/my-applications': '我的申请',
+    '/my-applications/vm-apply': '发起虚拟机申请',
     '/task-overview/systems': '我的信息系统',
     '/task-overview/domains': '我的域名',
     '/switches': '交换机管理',
@@ -412,6 +426,8 @@ const pageTitle = computed(() => {
     '/sys/ops/security': '安全运维',
     '/sys/ops/alert-sms': '告警短信',
     '/sys/ops/backup': '备份运维',
+    '/sys/ops/vm': '虚拟机运维',
+    '/sys/ops/vm-apply-config': '虚拟机申请参数配置',
     '/monitor/overview': '监控总览',
     '/monitor/link': '资产关联',
   }

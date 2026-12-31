@@ -518,6 +518,9 @@ _MODEL_PERM_KEYS = {
 def _require_model_permission(db: Session, user: User, model: str, action: str = "edit"):
     key = _MODEL_PERM_KEYS.get(model)
     if key and not has_permission(db, user, key, action):
+        # 我的信息系统页面撤销认领允许使用 my_info_systems 编辑权限
+        if model == "info_system" and action == "edit" and has_permission(db, user, "my_info_systems", "edit"):
+            return
         raise HTTPException(403, f"无「{key}」权限（{action}）")
 
 
@@ -672,18 +675,175 @@ def batch_delete_systems(body: dict, db: Session = Depends(get_db), user=Depends
 
 
 # 不可由前端直接修改的只读列
-def _ensure_supply_chain(db, vendor_name: str, created_by: int = None):
-    """如果开发厂商名称不在 supply_chains 表中，则自动创建。"""
+def _ensure_supply_chain(db, vendor_name: str, created_by: int = None,
+                         contact_name: str = "", contact_phone: str = ""):
+    """如果开发厂商名称不在 supply_chains 表中，则自动创建；联系人同步到多联系人子表。"""
     if not vendor_name or not vendor_name.strip():
-        return
+        return None
     name = vendor_name.strip()
     exist = db.query(SupplyChain).filter(SupplyChain.company_name == name).first()
-    if not exist:
+    try:
+        if not exist:
+            exist = SupplyChain(company_name=name, created_by=created_by)
+            db.add(exist)
+            db.flush()
+        cname = (contact_name or "").strip()
+        cphone = (contact_phone or "").strip()
+        if cname or cphone:
+            from app.models.vm_application import SupplyChainContact
+            if not (exist.security_contact or "").strip() and cname:
+                exist.security_contact = cname
+            if not (exist.security_phone or "").strip() and cphone:
+                exist.security_phone = cphone
+            dup = db.query(SupplyChainContact).filter(
+                SupplyChainContact.supply_chain_id == exist.id,
+                SupplyChainContact.contact_name == cname,
+                SupplyChainContact.contact_phone == cphone,
+            ).first()
+            if not dup:
+                filer = db.query(User).get(created_by) if created_by else None
+                db.add(SupplyChainContact(
+                    supply_chain_id=exist.id,
+                    company_name=exist.company_name,
+                    contact_name=cname or "未填写",
+                    contact_phone=cphone,
+                    filer_user_id=created_by,
+                    filer_name=(filer.name or filer.username) if filer else "",
+                    created_by=created_by,
+                ))
+        db.commit()
+    except Exception:
+        db.rollback()
+    return exist
+
+
+def _normalize_sc_contacts(raw, fallback_user: User):
+    """规范化供应链联系人列表：每一行包含联系人 + 填报人。"""
+    if raw is None:
+        return None
+    if not isinstance(raw, list):
+        raise HTTPException(400, "联系人信息格式不正确")
+    out = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("contact_name") or "").strip()
+        phone = str(item.get("contact_phone") or "").strip()
+        dept = str(item.get("contact_dept") or "").strip()
+        remark = str(item.get("remark") or "").strip()
+        filer_name = str(item.get("filer_name") or "").strip()
+        filer_user_id = item.get("filer_user_id")
         try:
-            db.add(SupplyChain(company_name=name, created_by=created_by))
-            db.commit()
-        except Exception:
-            db.rollback()
+            filer_user_id = int(filer_user_id) if filer_user_id not in (None, "") else None
+        except (TypeError, ValueError):
+            filer_user_id = None
+        if not any([name, phone, dept, remark]):
+            continue
+        if not name:
+            raise HTTPException(400, "联系人姓名不能为空")
+        if len(name) > 64:
+            raise HTTPException(400, "联系人姓名过长（最多 64 个字符）")
+        if len(phone) > 32:
+            raise HTTPException(400, "联系人电话过长（最多 32 个字符）")
+        if len(dept) > 256:
+            raise HTTPException(400, "联系人部门过长（最多 256 个字符）")
+        if len(remark) > 512:
+            raise HTTPException(400, "联系人备注过长（最多 512 个字符）")
+        if not filer_name and not filer_user_id:
+            filer_user_id = fallback_user.id
+            filer_name = fallback_user.name or fallback_user.username or ""
+        out.append({
+            "contact_name": name,
+            "contact_phone": phone,
+            "contact_dept": dept,
+            "remark": remark,
+            "filer_user_id": filer_user_id,
+            "filer_name": filer_name,
+        })
+    # 同一联系人+电话+填报人去重
+    dedup = []
+    seen = set()
+    for c in out:
+        key = (c["contact_name"], c["contact_phone"], c["filer_user_id"], c["filer_name"])
+        if key in seen:
+            continue
+        seen.add(key)
+        dedup.append(c)
+    return dedup
+
+
+def _resolve_contact_filers(db: Session, contacts: list[dict]):
+    """根据填报人用户ID补全填报人姓名。"""
+    ids = {c.get("filer_user_id") for c in contacts if c.get("filer_user_id")}
+    user_map = {}
+    if ids:
+        user_map = {u.id: (u.name or u.username or "") for u in db.query(User).filter(User.id.in_(list(ids))).all()}
+    for c in contacts:
+        uid = c.get("filer_user_id")
+        if uid:
+            if uid not in user_map:
+                c["filer_user_id"] = None
+            else:
+                c["filer_name"] = c.get("filer_name") or user_map.get(uid, "")
+    return contacts
+
+
+def _serialize_sc_contacts(db: Session, company_id: int) -> list[dict]:
+    from app.models.vm_application import SupplyChainContact
+    rows = db.query(SupplyChainContact).filter(
+        SupplyChainContact.supply_chain_id == company_id
+    ).order_by(SupplyChainContact.id.asc()).all()
+    return [{
+        "id": r.id,
+        "contact_name": r.contact_name or "",
+        "contact_phone": r.contact_phone or "",
+        "contact_dept": r.contact_dept or "",
+        "remark": r.remark or "",
+        "filer_user_id": r.filer_user_id,
+        "filer_name": r.filer_name or "",
+    } for r in rows]
+
+
+def _save_sc_contacts(db: Session, company: SupplyChain, contacts: list[dict], replace: bool = True):
+    from app.models.vm_application import SupplyChainContact
+    if replace:
+        db.query(SupplyChainContact).filter(
+            SupplyChainContact.supply_chain_id == company.id
+        ).delete(synchronize_session=False)
+        db.query(SupplyChainContact).filter(
+            SupplyChainContact.company_name == company.company_name,
+            SupplyChainContact.supply_chain_id.is_(None),
+        ).delete(synchronize_session=False)
+    existing_keys = set()
+    if not replace:
+        for r in db.query(SupplyChainContact).filter(
+            SupplyChainContact.supply_chain_id == company.id
+        ).all():
+            existing_keys.add((r.contact_name, r.contact_phone, r.filer_user_id, r.filer_name))
+    for c in contacts:
+        key = (c["contact_name"], c["contact_phone"], c.get("filer_user_id"), c.get("filer_name"))
+        if not replace and key in existing_keys:
+            continue
+        existing_keys.add(key)
+        db.add(SupplyChainContact(
+            supply_chain_id=company.id,
+            company_name=company.company_name,
+            contact_name=c["contact_name"],
+            contact_phone=c.get("contact_phone", ""),
+            contact_dept=c.get("contact_dept", ""),
+            remark=c.get("remark", ""),
+            filer_user_id=c.get("filer_user_id"),
+            filer_name=c.get("filer_name", ""),
+            created_by=c.get("filer_user_id"),
+        ))
+    if contacts:
+        first = contacts[0]
+        if (company.security_contact or "").strip() == "" or replace:
+            company.security_contact = first["contact_name"]
+        if (company.security_phone or "").strip() == "" or replace:
+            company.security_phone = first.get("contact_phone", "")
+        if first.get("contact_dept") and replace:
+            company.security_dept = first.get("contact_dept")
 
 _READONLY_COLS = {"id", "created_at", "updated_at"}
 # 等保/ICP/供应链记录不允许通过请求体篡改归属、认领状态和图片路径
@@ -749,8 +909,9 @@ def create_system(body: dict, db: Session = Depends(get_db), user=Depends(get_cu
     except Exception as e:
         db.rollback()
         raise HTTPException(500, f"创建失败：{e}")
-    # 自动创建供应链记录
-    _ensure_supply_chain(db, clean.get("vendor_name", ""), user.id)
+    # 自动创建供应链记录，并同步厂商联系人到多联系人子表
+    _ensure_supply_chain(db, clean.get("vendor_name", ""), user.id,
+                         clean.get("vendor_contact", ""), clean.get("vendor_phone", ""))
     return {"id": sys.id, "message": "已创建"}
 
 
@@ -772,8 +933,9 @@ def update_system(sys_id: int, body: dict, db: Session = Depends(get_db), user=D
     except Exception as e:
         db.rollback()
         raise HTTPException(500, f"保存失败：{e}")
-    # 自动创建供应链记录
-    _ensure_supply_chain(db, clean.get("vendor_name", ""), user.id)
+    # 自动创建供应链记录，并同步厂商联系人到多联系人子表
+    _ensure_supply_chain(db, clean.get("vendor_name", ""), user.id,
+                         clean.get("vendor_contact", ""), clean.get("vendor_phone", ""))
     return {"message": "已更新"}
 
 
@@ -1816,17 +1978,47 @@ def list_supply_chain(page: int = Query(1, ge=1), size: int = Query(20, ge=1, le
         ), {"names": tuple(company_names)}).fetchall()
         ref_counts = {r[0]: r[1] for r in ref_rows}
     my_vendor_names = set() if is_admin else _my_supply_chain_vendor_names(db, user)
+    # 多联系人/多填报人（供应链联系人子表）
+    from app.models.vm_application import SupplyChainContact
+    contact_map = {}
+    if company_names:
+        contact_rows = db.query(SupplyChainContact).filter(
+            SupplyChainContact.company_name.in_(company_names)
+        ).order_by(SupplyChainContact.id.asc()).all()
+        for ct in contact_rows:
+            contact_map.setdefault(ct.company_name, []).append({
+                "id": ct.id,
+                "contact_name": ct.contact_name or "",
+                "contact_phone": ct.contact_phone or "",
+                "contact_dept": ct.contact_dept or "",
+                "filer_user_id": ct.filer_user_id,
+                "filer_name": ct.filer_name or "",
+                "remark": ct.remark or "",
+            })
 
     result = []
     for r in items:
         created_by_name = user_map.get(r.created_by, "")
         ref_count = ref_counts.get(r.company_name, 0)
+        raw_contacts = contact_map.get(r.company_name, [])
+        if not raw_contacts and (r.security_contact or r.security_phone):
+            raw_contacts = [{
+                "id": None,
+                "contact_name": r.security_contact or "",
+                "contact_phone": r.security_phone or "",
+                "contact_dept": r.security_dept or "",
+                "filer_user_id": r.created_by,
+                "filer_name": created_by_name,
+                "remark": "",
+            }]
+        contacts = raw_contacts
         if is_admin:
             result.append({
                 **{c.name: getattr(r, c.name) for c in r.__table__.columns},
                 "created_by_name": created_by_name,
                 "claimed_by_name": user_map.get(r.claimed_by, ""),
                 "ref_count": ref_count,
+                "contacts": contacts,
                 "is_mine": False,
                 "masked": False,
             })
@@ -1839,6 +2031,7 @@ def list_supply_chain(page: int = Query(1, ge=1), size: int = Query(20, ge=1, le
                 "created_by_name": created_by_name,
                 "claimed_by_name": user_map.get(r.claimed_by, ""),
                 "ref_count": ref_count,
+                "contacts": contacts,
                 "is_mine": True,
                 "masked": False,
             })
@@ -1857,11 +2050,69 @@ def list_supply_chain(page: int = Query(1, ge=1), size: int = Query(20, ge=1, le
 
 @router.post("/supply-chain")
 def create_supply_chain(body: dict, db: Session = Depends(get_db), user=Depends(get_current_user)):
-    data = {k: v for k, v in body.items() if hasattr(SupplyChain, k) and k not in _RECORD_READONLY_COLS}
+    payload = dict(body or {})
+    raw_contacts = payload.pop("contacts", None)
+    data = {k: v for k, v in payload.items() if hasattr(SupplyChain, k) and k not in _RECORD_READONLY_COLS}
+    company_name = str(data.get("company_name") or "").strip()
+    if not company_name:
+        raise HTTPException(400, "请输入供应链单位名称")
+    data["company_name"] = company_name
+    contacts = _normalize_sc_contacts(raw_contacts, user)
+    if contacts is not None:
+        if not contacts:
+            # 兼容旧版表单：仅填写了主联系人字段
+            sc_name = str(data.get("security_contact") or "").strip()
+            sc_phone = str(data.get("security_phone") or "").strip()
+            if sc_name or sc_phone:
+                contacts = [{
+                    "contact_name": sc_name or "未填写",
+                    "contact_phone": sc_phone,
+                    "contact_dept": str(data.get("security_dept") or "").strip(),
+                    "remark": "",
+                    "filer_user_id": user.id,
+                    "filer_name": user.name or user.username or "",
+                }]
+            else:
+                raise HTTPException(400, "请至少填写一个联系人")
+        contacts = _resolve_contact_filers(db, contacts)
+    # 同一单位已存在时不再新建重复公司，而是补充联系人/合并信息（支持一公司多联系人、多填报人）
+    existing = db.query(SupplyChain).filter(SupplyChain.company_name == company_name).first()
+    if existing:
+        rec = existing
+        # 非管理员/非本人维护的单位，仅补充空白字段与联系人，避免覆盖既有主数据
+        allowed_full_edit = _is_admin(user) or _is_supply_chain_mine(rec, user)
+        for k, v in data.items():
+            if k in ("company_name",) or v in (None, ""):
+                continue
+            if allowed_full_edit or not getattr(rec, k, None):
+                setattr(rec, k, v)
+        append_contacts = contacts is not None
+        if append_contacts:
+            _save_sc_contacts(db, rec, contacts, replace=False)
+        db.commit()
+        db.refresh(rec)
+        serialized = _serialize_sc_contacts(db, rec.id)
+        last_id = serialized[-1]["id"] if serialized else None
+        return {
+            "id": rec.id, "message": f"已为「{company_name}」新增/更新供应链联系人信息",
+            "existed": True, "contacts": serialized, "last_contact_id": last_id,
+        }
     data["created_by"] = user.id
     rec = SupplyChain(**data)
-    db.add(rec); db.commit(); db.refresh(rec)
-    return {"id": rec.id, "message": "已创建"}
+    db.add(rec)
+    db.flush()
+    if contacts:
+        # 新建单位时以联系人列表为准，并同步主联系人字段
+        rec.security_contact = contacts[0]["contact_name"]
+        rec.security_phone = contacts[0].get("contact_phone", "")
+        if contacts[0].get("contact_dept") and not (rec.security_dept or "").strip():
+            rec.security_dept = contacts[0].get("contact_dept")
+        _save_sc_contacts(db, rec, contacts, replace=True)
+    db.commit()
+    db.refresh(rec)
+    serialized = _serialize_sc_contacts(db, rec.id)
+    last_id = serialized[-1]["id"] if serialized else None
+    return {"id": rec.id, "message": "已创建", "contacts": serialized, "last_contact_id": last_id}
 
 @router.get("/supply-chain/names")
 def list_supply_chain_names(db: Session = Depends(get_db), _=Depends(get_current_user)):
@@ -2048,19 +2299,46 @@ def check_supply_chain_refs(rec_id: int, db: Session = Depends(get_db), user=Dep
 def update_supply_chain(rec_id: int, body: dict, db: Session = Depends(get_db), user=Depends(get_current_user)):
     rec = db.query(SupplyChain).get(rec_id)
     if not rec: raise HTTPException(404, "不存在")
-    if not _is_admin(user):
+    # 虚拟机申请流程入口（my_applications 编辑权限）也允许为供应链单位维护联系人；
+    # 原有供应链维护仍按归属范围控制，管理员可编辑全部。
+    try:
+        from app.services.rbac_service import has_permission
+        can_flow_edit = has_permission(db, user, "my_applications", "edit")
+    except Exception:
+        can_flow_edit = False
+    if not _is_admin(user) and not can_flow_edit:
         my_vendor_names = _my_supply_chain_vendor_names(db, user)
         if not _is_supply_chain_mine(rec, user, my_vendor_names):
             raise HTTPException(403, "只能编辑本人的数据")
+    payload = dict(body or {})
+    raw_contacts = payload.pop("contacts", None)
     try:
-        for k, v in body.items():
+        for k, v in payload.items():
             if hasattr(rec, k) and k not in _RECORD_READONLY_COLS:
                 setattr(rec, k, v)
+        if raw_contacts is not None:
+            contacts = _normalize_sc_contacts(raw_contacts, user)
+            contacts = _resolve_contact_filers(db, contacts or [])
+            if contacts:
+                _save_sc_contacts(db, rec, contacts, replace=True)
+            else:
+                from app.models.vm_application import SupplyChainContact
+                db.query(SupplyChainContact).filter(
+                    SupplyChainContact.supply_chain_id == rec.id
+                ).delete(synchronize_session=False)
         db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
     except Exception as e:
         db.rollback()
         raise HTTPException(500, f"保存失败：{e}")
-    return {"message": "已更新"}
+    db.refresh(rec)
+    serialized = _serialize_sc_contacts(db, rec.id)
+    return {
+        "id": rec.id, "message": "已更新", "contacts": serialized,
+        "last_contact_id": serialized[-1]["id"] if serialized else None,
+    }
 
 @router.delete("/supply-chain/{rec_id}")
 def delete_supply_chain(rec_id: int, db: Session = Depends(get_db), user=Depends(get_current_user)):

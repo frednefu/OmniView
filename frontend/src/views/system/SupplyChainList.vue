@@ -3,12 +3,15 @@
     <div class="page-header">
       <h2>供应链信息维护</h2>
       <div class="header-actions">
+        <el-button v-if="fromFlow" @click="backToOrigin">返回{{ fromInfoSystem ? '信息系统维护' : '虚拟机申请' }}</el-button>
         <el-button v-if="authStore.can('supply_chain','edit')" @click="triggerImport">导入Excel</el-button>
         <input ref="fileInput" type="file" accept=".xlsx" style="display:none" @change="onFileChange" />
         <el-button v-if="authStore.can('supply_chain','view')" type="primary" @click="handleExport">导出Excel</el-button>
-        <el-button v-if="authStore.can('supply_chain','edit')" type="success" @click="openCreate">添加单位</el-button>
+        <el-button v-if="authStore.can('supply_chain','edit') || fromFlow" type="success" @click="openCreate">添加单位</el-button>
       </div>
     </div>
+    <el-alert v-if="fromFlow" type="info" :closable="false" show-icon style="margin-bottom: 10px"
+      :title="fromInfoSystem ? '正在为信息系统添加开发厂商（供应链信息）：支持同一单位维护多个联系人及不同填报人，保存后将自动返回信息系统维护页面继续填写。' : '正在从虚拟机申请流程添加/补充供应链信息：支持同一单位维护多个联系人及不同填报人，保存后将自动返回申请页面继续填写。'" />
     <div v-if="!authStore.isAdmin" class="mask-hint">
       提示：本人添加、认领或关联本人管理信息系统的单位可查看全部信息；其他单位仅展示单位名称、关联系统数量、数据添加者、维护时间。
     </div>
@@ -50,11 +53,20 @@
       <el-table-column prop="importance" label="重要程度" width="80" sortable="custom">
         <template #default="{row}"><span v-if="row.masked" class="masked-text">***</span><span v-else>{{ row.importance }}</span></template>
       </el-table-column>
-      <el-table-column prop="security_contact" label="联系人" width="80" sortable="custom">
-        <template #default="{row}"><span v-if="row.masked" class="masked-text">***</span><span v-else>{{ row.security_contact }}</span></template>
+      <el-table-column prop="security_contact" label="联系人" width="110" sortable="custom">
+        <template #default="{row}">
+          <span v-if="row.masked" class="masked-text">***</span>
+          <el-tooltip v-else-if="row.contacts && row.contacts.length" placement="top" :content="row.contacts.map(c => `${c.contact_name}${c.contact_phone ? '(' + c.contact_phone + ')' : ''} · 填报人:${c.filer_name || '-'}`).join('；')">
+            <span>{{ row.contacts[0].contact_name }}<span v-if="row.contacts.length > 1"> 等{{ row.contacts.length }}人</span></span>
+          </el-tooltip>
+          <span v-else>{{ row.security_contact }}</span>
+        </template>
       </el-table-column>
       <el-table-column prop="security_phone" label="电话" width="120" sortable="custom">
-        <template #default="{row}"><span v-if="row.masked" class="masked-text">***</span><span v-else>{{ row.security_phone }}</span></template>
+        <template #default="{row}">
+          <span v-if="row.masked" class="masked-text">***</span>
+          <span v-else>{{ row.contacts && row.contacts.length ? row.contacts[0].contact_phone : row.security_phone }}</span>
+        </template>
       </el-table-column>
       <el-table-column prop="created_by_name" label="数据添加者" width="90" />
       <el-table-column prop="claimed_by_name" label="认领人" width="80">
@@ -162,17 +174,43 @@
                   <el-input v-model="form.security_dept" placeholder="如：技术部、安全运维中心" clearable />
                 </el-form-item>
               </el-col>
-              <el-col :span="6">
-                <el-form-item label="直接联系人">
-                  <el-input v-model="form.security_contact" placeholder="联系人姓名" clearable />
-                </el-form-item>
-              </el-col>
-              <el-col :span="6">
-                <el-form-item label="联系电话">
-                  <el-input v-model="form.security_phone" placeholder="手机号码" clearable />
-                </el-form-item>
-              </el-col>
             </el-row>
+          </div>
+
+          <el-divider />
+
+          <!-- 联系人 / 填报人（支持一公司多联系人、多填报人） -->
+          <div class="sc-section">
+            <div class="sc-section-title">
+              <span class="sc-section-icon"><el-icon><User /></el-icon></span> 联系人及填报人信息
+            </div>
+            <el-alert type="info" :closable="false" show-icon style="margin-bottom: 10px"
+              title="同一家公司可以维护多个联系人；每个联系人可以对应不同填报人（填写人）。填报人可搜索系统用户选择，也可直接输入姓名。" />
+            <div class="contact-list">
+              <div v-for="(c, idx) in contacts" :key="idx" class="contact-row">
+                <el-input v-model="c.contact_name" placeholder="联系人姓名（必填）" maxlength="64" style="width: 150px" />
+                <el-input v-model="c.contact_phone" placeholder="联系电话" maxlength="32" style="width: 145px" />
+                <el-input v-model="c.contact_dept" placeholder="联系人部门" maxlength="256" style="width: 150px" />
+                <el-select
+                  v-model="c.filer_name"
+                  filterable
+                  remote
+                  allow-create
+                  default-first-option
+                  :remote-method="searchFilers"
+                  :loading="filerSearching"
+                  placeholder="填报人"
+                  style="width: 165px"
+                  @change="(val) => onFilerSelect(idx, val)"
+                >
+                  <el-option v-for="u in filerOptions" :key="u.id || u.name" :label="u.gh ? `${u.name} (${u.gh})` : u.name" :value="u.name" />
+                </el-select>
+                <el-input v-model="c.remark" placeholder="备注" maxlength="512" style="width: 125px" />
+                <el-button link type="danger" :icon="Delete" :disabled="contacts.length <= 1" @click="contacts.splice(idx, 1)" />
+              </div>
+              <el-button link type="primary" :icon="Plus" @click="addContactRow">添加联系人</el-button>
+            </div>
+            <div class="field-tip">保存时会同步第一个联系人到主联系人字段，兼容既有导出与展示；原有多联系人/多填报人记录全部保存在供应链联系人表中。</div>
           </div>
 
           <el-divider />
@@ -312,15 +350,33 @@
 </template>
 
 <script setup>
-import { ref, reactive, onMounted } from 'vue'
-import { useRoute } from 'vue-router'
+import { ref, reactive, computed, onMounted } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Search, OfficeBuilding, User, Briefcase, Coin, EditPen, Edit, Delete } from '@element-plus/icons-vue'
+import { Search, OfficeBuilding, User, Briefcase, Coin, EditPen, Edit, Delete, Plus } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/store/auth'
 import api from '@/api/index'
 import { addressOptions } from '@/data/addressOptions.js'
 
 const authStore=useAuthStore()
+const route = useRoute()
+const router = useRouter()
+const fromVmApply = computed(() => route.query.from === 'vm-apply')
+const fromInfoSystem = computed(() => route.query.from === 'info-system')
+const fromFlow = computed(() => fromVmApply.value || fromInfoSystem.value)
+function backToOrigin() {
+  if (fromInfoSystem.value) {
+    router.push({
+      path: '/sys/info-systems',
+      query: { resume: '1', ...(route.query.return_vm_apply === '1' ? { from: 'vm-apply' } : {}) },
+    })
+  } else {
+    router.push({ path: '/my-applications/vm-apply', query: { resume: '1' } })
+  }
+}
+const contacts = ref([])
+const filerOptions = ref([])
+const filerSearching = ref(false)
 const origin = window.location.origin
 const items=ref([]),loading=ref(false),page=ref(1),size=ref(20),total=ref(0),search=ref('')
 const sortField=ref(''),sortOrder=ref('desc')
@@ -353,7 +409,78 @@ function onRowClick(row) { tableRef.value?.toggleRowSelection(row) }
 function onSort({prop,order}){sortField.value=prop||'';sortOrder.value=order==='ascending'?'asc':'desc';fetchList()}
 async function fetchList(){loading.value=true;try{const params={page:page.value,size:size.value,search:search.value};if(sortField.value){params.sort_field=sortField.value;params.sort_order=sortOrder.value}const r=await api.get('/info-systems/supply-chain',{params});items.value=r.data.items;total.value=r.data.total}catch{}finally{loading.value=false}}
 async function showRefs(row){refsCompany.value=row.company_name;refsVisible.value=true;refsList.value=[];refsLoading.value=true;try{const {data}=await api.get('/info-systems/supply-chain-refs/'+row.id);refsList.value=data.items||[]}catch{refsList.value=[]}finally{refsLoading.value=false}}
-function openCreate(){resetForm();isEdit.value=false;dlg.value=true}
+function defaultFiler() {
+  const u = authStore.user || {}
+  return { id: u.id || null, name: u.name || u.username || '', gh: u.gh || u.username || '' }
+}
+function makeBlankContact() {
+  const f = defaultFiler()
+  return {
+    contact_name: '', contact_phone: '', contact_dept: '', remark: '',
+    filer_user_id: f.id, filer_name: f.name,
+  }
+}
+function resetContacts() {
+  const f = defaultFiler()
+  filerOptions.value = [f]
+  contacts.value = [makeBlankContact()]
+}
+function addContactRow() {
+  contacts.value.push(makeBlankContact())
+}
+async function searchFilers(query) {
+  if (!query) {
+    filerOptions.value = [defaultFiler()]
+    return
+  }
+  filerSearching.value = true
+  try {
+    const r = await api.get('/info-systems/staff-search', { params: { q: query } })
+    filerOptions.value = r.data.items || []
+  } catch {
+    filerOptions.value = []
+  } finally {
+    filerSearching.value = false
+  }
+}
+function onFilerSelect(idx, val) {
+  const row = contacts.value[idx]
+  if (!row) return
+  const u = filerOptions.value.find(x => x.name === val)
+  if (u) {
+    row.filer_user_id = u.id
+    row.filer_name = u.name
+  } else {
+    row.filer_user_id = null
+    row.filer_name = val || ''
+  }
+}
+function contactsFromRecord(r) {
+  const list = (r.contacts || []).map(c => ({
+    contact_name: c.contact_name || '',
+    contact_phone: c.contact_phone || '',
+    contact_dept: c.contact_dept || '',
+    remark: c.remark || '',
+    filer_user_id: c.filer_user_id || null,
+    filer_name: c.filer_name || '',
+  }))
+  if (!list.length && (r.security_contact || r.security_phone)) {
+    list.push({
+      contact_name: r.security_contact || '',
+      contact_phone: r.security_phone || '',
+      contact_dept: r.security_dept || '',
+      remark: '',
+      filer_user_id: r.created_by || null,
+      filer_name: r.created_by_name || '',
+    })
+  }
+  return list
+}
+function openCreate(){
+  resetForm(); resetContacts(); isEdit.value=false; editId.value=null
+  if (route.query.company) form.company_name = String(route.query.company)
+  dlg.value=true
+}
 function resolveAddress(raw) {
   // 解析地址字符串为级联数组 [省份, 城市]
   if (!raw) return []
@@ -368,17 +495,89 @@ function resolveAddress(raw) {
   }
   return [] // 无法匹配
 }
-function openEdit(r){editId.value=r.id;isEdit.value=true;Object.keys(form).forEach(k=>{if(r[k]!==undefined)form[k]=r[k]||''});form.industryArr=(r.industry||'').split(',').filter(Boolean);form.serviceTypeArr=(r.service_type||'').split(',').filter(Boolean);form.dataLocationArr=(r.data_location||'').split(',').filter(Boolean);form.dataStorageArr=(r.data_storage||'').split(',').filter(Boolean);form.dbTypeArr=(r.db_type||'').split(',').filter(Boolean);addressArr.value=resolveAddress(r.address);dlg.value=true}
+function openEdit(r){
+  editId.value=r.id;isEdit.value=true
+  Object.keys(form).forEach(k=>{if(r[k]!==undefined)form[k]=r[k]||''})
+  form.industryArr=(r.industry||'').split(',').filter(Boolean)
+  form.serviceTypeArr=(r.service_type||'').split(',').filter(Boolean)
+  form.dataLocationArr=(r.data_location||'').split(',').filter(Boolean)
+  form.dataStorageArr=(r.data_storage||'').split(',').filter(Boolean)
+  form.dbTypeArr=(r.db_type||'').split(',').filter(Boolean)
+  addressArr.value=resolveAddress(r.address)
+  const list = contactsFromRecord(r)
+  contacts.value = list.length ? list : [makeBlankContact()]
+  filerOptions.value = [defaultFiler()]
+  for (const c of contacts.value) {
+    if (c.filer_name && !filerOptions.value.some(x => x.name === c.filer_name)) {
+      filerOptions.value.push({ id: c.filer_user_id, name: c.filer_name, gh: '' })
+    }
+  }
+  dlg.value=true
+}
 
 async function handleSave(){
   saving.value=true
   try{
     if(!form.company_name){ElMessage.warning('请输入单位名称');saving.value=false;return}
+    const cleanedContacts = contacts.value
+      .map(c => ({
+        contact_name: (c.contact_name || '').trim(),
+        contact_phone: (c.contact_phone || '').trim(),
+        contact_dept: (c.contact_dept || '').trim(),
+        remark: (c.remark || '').trim(),
+        filer_user_id: c.filer_user_id || null,
+        filer_name: (c.filer_name || '').trim(),
+      }))
+      .filter(c => c.contact_name || c.contact_phone || c.contact_dept || c.remark)
+    if (!cleanedContacts.length) {
+      ElMessage.warning('请至少填写一个联系人')
+      saving.value = false
+      return
+    }
+    if (cleanedContacts.some(c => !c.contact_name)) {
+      ElMessage.warning('联系人姓名不能为空')
+      saving.value = false
+      return
+    }
     const data={...form};delete data.industryArr;delete data.serviceTypeArr;delete data.dataLocationArr;delete data.dataStorageArr;delete data.dbTypeArr
     data.address = addressArr.value.length > 0 ? addressArr.value.join(',') : (form.address || '')
-    if(isEdit.value){await api.put('/info-systems/supply-chain/'+editId.value,data);ElMessage.success('已更新')}
-    else{await api.post('/info-systems/supply-chain',data);ElMessage.success('已创建')}
-    dlg.value=false;fetchList()
+    data.contacts = cleanedContacts
+    data.security_contact = cleanedContacts[0].contact_name
+    data.security_phone = cleanedContacts[0].contact_phone
+    data.security_dept = form.security_dept || cleanedContacts[0].contact_dept || ''
+    let res
+    if(isEdit.value){res=await api.put('/info-systems/supply-chain/'+editId.value,data);ElMessage.success('已更新')}
+    else{res=await api.post('/info-systems/supply-chain',data);ElMessage.success(res.data?.message || '已创建')}
+    dlg.value=false
+    if (fromVmApply.value) {
+      const savedId = res.data?.id || editId.value
+      const list = res.data?.contacts || []
+      const contactId = res.data?.last_contact_id || (list.length ? list[list.length - 1].id : null)
+      router.push({
+        path: '/my-applications/vm-apply',
+        query: {
+          resume: '1',
+          supply_company_id: savedId,
+          ...(contactId ? { supply_contact_id: contactId } : {}),
+        },
+      })
+      return
+    }
+    if (fromInfoSystem.value) {
+      const list = res.data?.contacts || []
+      const last = list.length ? list[list.length - 1] : null
+      router.push({
+        path: '/sys/info-systems',
+        query: {
+          resume: '1',
+          ...(route.query.return_vm_apply === '1' ? { from: 'vm-apply' } : {}),
+          vendor_name: form.company_name,
+          ...(last ? { vendor_contact: last.contact_name || '', vendor_phone: last.contact_phone || '' } : {}),
+        },
+      })
+      return
+    }
+    fetchList()
   }catch(e){ElMessage.error(e.response?.data?.detail||'保存失败')}
   finally{saving.value=false}
 }
@@ -476,9 +675,9 @@ function copyLink(l) {
 }
 
 onMounted(() => {
-  const route = useRoute()
   if (route.query.search) search.value = route.query.search
   fetchList()
+  if (route.query.add === '1') openCreate()
 })
 </script>
 
@@ -491,6 +690,9 @@ onMounted(() => {
 .filter-bar{margin-bottom:14px;display:flex;gap:10px;align-items:center}
 .mask-hint{margin-bottom:10px;padding:8px 12px;border-radius:8px;background:rgba(15,118,110,.06);border:1px solid rgba(15,118,110,.15);color:#0f766e;font-size:12px;line-height:1.5}
 .masked-text{color:#c0c4cc;letter-spacing:1px;user-select:none}
+.contact-list { display: flex; flex-direction: column; gap: 8px; }
+.contact-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.field-tip { font-size: 12px; color: #909399; margin-top: 6px; line-height: 1.5; }
 
 /* ═══════════════ 对话框表单 ═══════════════ */
 .sc-section{margin-bottom:4px}
