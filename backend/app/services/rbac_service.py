@@ -619,6 +619,28 @@ def get_scope_visible_dept_ids(db: Session, user: User, scope: str | None) -> se
     return get_unit_dept_ids(db, user)
 
 
+def can_manage_scoped_asset(db: Session, user: User, department_id=None, owner_user_id=None,
+                            permission_key: str = "assets") -> bool:
+    """判断当前用户能否管理某条直接资产（虚拟机等）：本人、管理员或处于其数据范围部门内。"""
+    if is_active_admin(user):
+        return True
+    if owner_user_id is not None and int(owner_user_id) == int(user.id):
+        return True
+    scope = get_data_scope(db, user, permission_key) or "self"
+    if scope == "self":
+        return False
+    if scope == "all":
+        return True
+    allowed = get_scope_visible_dept_ids(db, user, scope) or set()
+    if department_id is not None and department_id in allowed:
+        return True
+    if owner_user_id is not None:
+        row = db.query(User.department_id).filter(User.id == owner_user_id).first()
+        if row and row[0] in allowed:
+            return True
+    return False
+
+
 def get_scope_user_ids(db: Session, user: User, scope: str | None) -> set[int] | None:
     """数据范围 → 所覆盖的用户 ID 集合（用于按“管理员/负责人所属部门”统计数据）。"""
     if scope == "all":

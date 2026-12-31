@@ -13,6 +13,13 @@
 
     <!-- 概览卡片 -->
     <div class="summary-row">
+      <div class="summary-card request" @click="switchRequests">
+        <div class="summary-icon request"><el-icon :size="18"><Tickets /></el-icon></div>
+        <div class="summary-info">
+          <div class="summary-value">{{ summary.backup_requested_total || 0 }}</div>
+          <div class="summary-label">用户备份申请 · 优先处理</div>
+        </div>
+      </div>
       <div class="summary-card primary" @click="switchVms('required')">
         <div class="summary-icon primary"><el-icon :size="18"><Monitor /></el-icon></div>
         <div class="summary-info">
@@ -66,6 +73,78 @@
 
     <div class="table-card">
       <el-tabs v-model="activeTab" class="ops-tabs">
+        <!-- ═══════════ 备份申请（用户发起，优先展示） ═══════════ -->
+        <el-tab-pane label="备份申请" name="requests">
+          <div class="filter-bar">
+            <el-input v-model="requestFilters.search" placeholder="搜索虚拟机 / IP / 申请人 / 系统 / 负责人 / 部门" clearable style="width: 340px" @keyup.enter="searchRequests" @clear="searchRequests">
+              <template #prefix><el-icon><Search /></el-icon></template>
+            </el-input>
+            <el-button type="primary" @click="searchRequests">查询</el-button>
+            <el-button @click="resetRequestFilters">重置</el-button>
+            <span class="request-tip">以下为「我的虚拟机」页面中用户提交的备份申请，按申请时间倒序优先展示</span>
+            <span class="total-hint">共 {{ requestPage.total }} 条用户备份申请</span>
+          </div>
+          <el-table :data="requestPage.items" stripe v-loading="loadingRequests" style="width: 100%" row-key="vm_id">
+            <template #empty><el-empty description="暂无用户备份申请" :image-size="70" /></template>
+            <el-table-column label="申请信息" width="165">
+              <template #default="{ row }">
+                <div class="strong-name">{{ row.backup_requested_by_name || '-' }}</div>
+                <div class="sub-line">{{ formatTs(row.backup_requested_at) }}</div>
+              </template>
+            </el-table-column>
+            <el-table-column label="申请备份虚拟机" min-width="210" show-overflow-tooltip>
+              <template #default="{ row }">
+                <div class="strong-name">{{ row.vm_name }}</div>
+                <div class="sub-line">{{ row.ip_address || '-' }} · {{ row.os_name || '-' }}</div>
+                <div class="sub-line">
+                  <el-tag size="small" :type="row.power_state === 'poweredOn' ? 'success' : 'info'" effect="plain">{{ powerLabel(row.power_state) }}</el-tag>
+                  <span class="sub-inline">{{ row.vm_folder || '-' }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="所属部门" min-width="145" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.department_name || '-' }}</template>
+            </el-table-column>
+            <el-table-column label="关联信息系统" min-width="170" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.system_names || '-' }}</template>
+            </el-table-column>
+            <el-table-column label="管理员" width="120" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.system_managers || '-' }}</template>
+            </el-table-column>
+            <el-table-column label="负责人" min-width="140" show-overflow-tooltip>
+              <template #default="{ row }">
+                <div>{{ row.owner_name || row.system_owners || '-' }}<span v-if="row.owner_gh && row.owner_name" class="sub-inline">({{ row.owner_gh }})</span></div>
+                <div v-if="row.system_owners && row.system_owners !== row.owner_name" class="sub-line">系统负责人: {{ row.system_owners }}</div>
+              </template>
+            </el-table-column>
+            <el-table-column label="当前备份状态" min-width="190" show-overflow-tooltip>
+              <template #default="{ row }">
+                <el-tag :type="statusTag(row.backup_status)" size="small">{{ row.status_label }}</el-tag>
+                <div v-if="row.status_reason" class="sub-line">{{ row.status_reason }}</div>
+                <div v-if="row.has_backup" class="sub-line">最近备份：{{ formatTs(row.last_completed_time || row.last_run_time) }} · {{ row.backup_versions }} 个版本</div>
+                <div v-else class="sub-line">暂无备份记录</div>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="110" fixed="right" align="center">
+              <template #default="{ row }">
+                <div class="action-icons">
+                  <el-tooltip content="查看备份详情" placement="top">
+                    <el-button link type="primary" :icon="View" size="small" @click="openVmDetail(row)" />
+                  </el-tooltip>
+                  <el-tooltip v-if="canGoVm(row)" content="查看虚拟机详情" placement="top">
+                    <el-button link type="success" :icon="Monitor" size="small" @click="goVm(row)" />
+                  </el-tooltip>
+                </div>
+              </template>
+            </el-table-column>
+          </el-table>
+          <div class="pagination-wrap" v-if="requestPage.total > 0">
+            <el-pagination v-model:current-page="requestPage.page" v-model:page-size="requestPage.size" :total="requestPage.total"
+              :page-sizes="[10, 20, 50, 100]" layout="total, sizes, prev, pager, next" background
+              @size-change="searchRequests" @current-change="fetchRequests" />
+          </div>
+        </el-tab-pane>
+
         <!-- ═══════════ 虚拟机备份状态 ═══════════ -->
         <el-tab-pane label="虚拟机备份状态" name="vms">
           <div class="filter-bar">
@@ -74,6 +153,7 @@
             </el-input>
             <el-select v-model="vmFilters.status" placeholder="备份状态" clearable style="width: 140px" @change="searchVms">
               <el-option label="全部状态" value="" />
+              <el-option label="已申请备份" value="backup_requested" />
               <el-option label="存在问题" value="issue" />
               <el-option label="应备份" value="required" />
               <el-option label="正常" value="normal" />
@@ -92,9 +172,13 @@
           </div>
           <el-table :data="vmPage.items" stripe v-loading="loadingVms" style="width: 100%" row-key="vm_id">
             <template #empty><el-empty description="暂无虚拟机数据" :image-size="70" /></template>
-            <el-table-column label="状态" width="130">
+            <el-table-column label="状态" width="142">
               <template #default="{ row }">
                 <el-tag :type="statusTag(row.backup_status)" size="small" :effect="row.backup_status === 'normal' ? 'dark' : 'plain'">{{ row.status_label }}</el-tag>
+                <div v-if="row.backup_requested" class="request-line">
+                  <el-tag type="warning" size="small" effect="dark">已申请备份</el-tag>
+                  <span class="sub-inline">{{ row.backup_requested_by_name || '' }}</span>
+                </div>
                 <div v-if="row.status_reason" class="sub-line ellipsis" :title="row.status_reason">{{ row.status_reason }}</div>
               </template>
             </el-table-column>
@@ -394,6 +478,14 @@
           </div>
 
           <el-alert
+            v-if="detail.item.backup_requested"
+            :title="`用户备份申请：${detail.item.backup_requested_by_name || '-'} 于 ${formatTs(detail.item.backup_requested_at)} 申请备份该虚拟机`"
+            type="warning"
+            :closable="false"
+            show-icon
+            style="margin-bottom: 12px"
+          />
+          <el-alert
             v-if="detail.item.backup_status !== 'normal'"
             :title="`${detail.item.status_label}：${detail.item.status_reason || '-'}`"
             :type="detail.item.backup_status === 'not_required' ? 'info' : detail.item.backup_status === 'overdue' ? 'warning' : 'error'"
@@ -478,7 +570,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import {
   Refresh, Search, View, Monitor, Warning, CircleCheck, Clock,
-  FolderOpened, Coin,
+  FolderOpened, Coin, Tickets,
 } from '@element-plus/icons-vue'
 import api from '@/api'
 import { useAuthStore } from '@/store/auth'
@@ -486,13 +578,17 @@ import { getDepartmentTree } from '@/api/departments'
 
 const router = useRouter()
 const authStore = useAuthStore()
-const activeTab = ref('vms')
+const activeTab = ref('requests')
 const canEdit = computed(() => authStore.can('backup_ops', 'edit'))
 
 const loadingOverview = ref(false)
 const summary = ref({})
 const devices = ref([])
 const deptTree = ref([])
+
+const requestFilters = reactive({ search: '' })
+const requestPage = reactive({ items: [], total: 0, page: 1, size: 20 })
+const loadingRequests = ref(false)
 
 const vmFilters = reactive({ search: '', status: '', power_state: '' })
 const vmPage = reactive({ items: [], total: 0, page: 1, size: 20 })
@@ -590,6 +686,32 @@ async function fetchOverview() {
   } finally {
     loadingOverview.value = false
   }
+}
+
+async function fetchRequests() {
+  loadingRequests.value = true
+  try {
+    const { data } = await api.get('/ops/backup/requests', {
+      params: {
+        page: requestPage.page, size: requestPage.size,
+        search: requestFilters.search || '',
+      },
+    })
+    requestPage.items = data.items || []
+    requestPage.total = data.total || 0
+    if (data.summary) summary.value = data.summary
+  } catch (e) {
+    showActionError(e, '加载用户备份申请失败')
+  } finally {
+    loadingRequests.value = false
+  }
+}
+function searchRequests() { requestPage.page = 1; fetchRequests() }
+function resetRequestFilters() { requestFilters.search = ''; searchRequests() }
+function switchRequests() {
+  activeTab.value = 'requests'
+  requestPage.page = 1
+  fetchRequests()
 }
 
 async function fetchVms() {
@@ -720,20 +842,22 @@ async function saveRules() {
 
 async function refreshAll() {
   await fetchOverview()
-  if (activeTab.value === 'records') await fetchRecords()
+  if (activeTab.value === 'requests') await fetchRequests()
+  else if (activeTab.value === 'records') await fetchRecords()
   else if (activeTab.value === 'versions') await fetchVersions()
   else await fetchVms()
 }
 
 watch(activeTab, (tab) => {
-  if (tab === 'vms' && vmPage.items.length === 0) fetchVms()
+  if (tab === 'requests' && requestPage.items.length === 0) fetchRequests()
+  else if (tab === 'vms' && vmPage.items.length === 0) fetchVms()
   else if (tab === 'records' && recordPage.items.length === 0) fetchRecords()
   else if (tab === 'versions' && versionPage.items.length === 0) fetchVersions()
 })
 
 onMounted(async () => {
   fetchOverview()
-  fetchVms()
+  fetchRequests()
   try {
     deptTree.value = await getDepartmentTree(true)
   } catch { /* ignore */ }
@@ -747,13 +871,14 @@ onMounted(async () => {
 .page-desc { margin: 4px 0 0; font-size: 13px; color: var(--color-text-muted); }
 .header-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 
-.summary-row { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
+.summary-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)); gap: 10px; margin-bottom: 14px; }
 .summary-card {
   display: flex; align-items: center; gap: 10px; padding: 10px 12px; cursor: pointer;
   background: var(--color-bg-card); border: 1px solid var(--color-border); border-radius: 10px;
   transition: all .2s; min-width: 0;
 }
 .summary-card:hover { transform: translateY(-1px); box-shadow: 0 6px 16px rgba(15, 23, 42, .06); border-color: var(--color-primary); }
+.summary-card.request { border-color: rgba(245, 158, 11, .35); background: linear-gradient(135deg, rgba(245, 158, 11, .08), var(--color-bg-card)); }
 .summary-card.primary { border-color: rgba(15, 118, 110, .25); }
 .summary-card.danger { border-color: rgba(239, 68, 68, .2); }
 .summary-card.warning { border-color: rgba(245, 158, 11, .25); }
@@ -765,6 +890,7 @@ onMounted(async () => {
 .summary-icon.danger { background: rgba(239, 68, 68, .12); color: #ef4444; }
 .summary-icon.warning { background: rgba(245, 158, 11, .14); color: #d97706; }
 .summary-icon.success { background: rgba(16, 185, 129, .12); color: #059669; }
+.summary-icon.request { background: rgba(245, 158, 11, .16); color: #d97706; }
 .summary-info { min-width: 0; }
 .summary-value { font-size: 18px; font-weight: 800; line-height: 1.15; color: var(--color-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .summary-label { font-size: 10px; color: var(--color-text-secondary); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -773,6 +899,7 @@ onMounted(async () => {
 .ops-tabs :deep(.el-tabs__header) { margin-bottom: 12px; }
 .filter-bar { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
 .total-hint { margin-left: auto; font-size: 13px; color: var(--color-text-muted); white-space: nowrap; }
+.request-tip { font-size: 12px; color: #b45309; background: rgba(245, 158, 11, .1); padding: 4px 8px; border-radius: 6px; }
 .pagination-wrap { display: flex; justify-content: center; margin-top: 14px; }
 
 .strong-name { font-weight: 600; color: var(--color-text); }
@@ -782,6 +909,7 @@ onMounted(async () => {
 .text-muted { color: var(--color-text-muted); font-size: 12px; }
 .qax-mark { display: inline-block; font-size: 10px; padding: 0 4px; border-radius: 3px; color: #0f766e; background: rgba(15, 118, 110, .1); margin-left: 4px; }
 .unmatched-tag { margin-left: 6px; }
+.request-line { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
 .action-icons { display: inline-flex; align-items: center; gap: 4px; }
 .action-icons .el-button { margin-left: 0; }
 .version-panel { padding: 6px 0 6px 26px; }

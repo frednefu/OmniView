@@ -27,6 +27,24 @@
           <el-icon><List /></el-icon>
           <span>待办任务</span>
         </el-menu-item>
+        <el-sub-menu v-if="can('task_overview')" index="my-assets-menu">
+          <template #title>
+            <el-icon><FolderOpened /></el-icon>
+            <span>我的资产</span>
+          </template>
+          <el-menu-item index="/task-overview/systems">
+            <el-icon><DataBoard /></el-icon>
+            <span>我的信息系统</span>
+          </el-menu-item>
+          <el-menu-item index="/task-overview/domains">
+            <el-icon><Link /></el-icon>
+            <span>我的域名</span>
+          </el-menu-item>
+          <el-menu-item index="/task-overview/vms">
+            <el-icon><Monitor /></el-icon>
+            <span>我的虚拟机</span>
+          </el-menu-item>
+        </el-sub-menu>
         <el-menu-item v-if="can('asset_profile')" index="/asset-profile">
           <el-icon><DataAnalysis /></el-icon>
           <span>资产画像</span>
@@ -344,6 +362,11 @@ const appVersion = ref('1.0.0')
 
 const activeMenu = computed(() => {
   if (route.path.startsWith('/sys/')) return route.path
+  if (route.path === '/task-overview/vm') return '/task-overview/vms'
+  if (route.path === '/task-overview/systems' || route.path === '/task-overview/domains' || route.path === '/task-overview/vms') {
+    return route.path
+  }
+  if (route.path === '/task-overview') return '/task-overview'
   return '/' + route.path.split('/')[1]
 })
 
@@ -351,7 +374,7 @@ const pageTitle = computed(() => {
   const titles = {
     '/dashboard': '仪表盘',
     '/task-overview': '待办任务',
-    '/task-overview/vms': '我的虚拟机安全状态',
+    '/task-overview/vms': '我的虚拟机',
     '/task-overview/vm': '虚拟机详情',
     '/task-overview/systems': '我的信息系统',
     '/task-overview/domains': '我的域名',

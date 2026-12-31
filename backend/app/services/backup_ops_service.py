@@ -17,6 +17,7 @@ from app.models.department import Department
 from app.models.dingjia import DingJiaDevice, DingJiaBackupRecord
 from app.models.system_setting import SystemSetting
 from app.models.vm_inventory import VMInventory
+from app.models.vm_backup_request import VMBackupRequest
 from app.services.alert_sms_service import expand_department_ids
 
 KEY_REQUIRE_POWER_ON = "backup_ops_require_power_on_only"
@@ -324,6 +325,15 @@ class _BackupContext:
             prev = self.records_by_vm_name.get(vm["vm_name"])
             if prev is None or self._record_sort_key(rec) > self._record_sort_key(prev):
                 self.records_by_vm_name[vm["vm_name"]] = rec
+        # 用户发起的待处理备份申请
+        self.backup_requests_by_vm = {}
+        for req in db.query(VMBackupRequest).filter(VMBackupRequest.status == "pending").all():
+            name = (req.vm_name or "").strip()
+            if not name:
+                continue
+            prev = self.backup_requests_by_vm.get(name)
+            if prev is None or (req.requested_at and prev.requested_at and req.requested_at > prev.requested_at):
+                self.backup_requests_by_vm[name] = req
 
     @staticmethod
     def _record_sort_key(rec):
@@ -455,12 +465,17 @@ class _BackupContext:
                         status = "normal"
                         reason = ""
 
+            req = self.backup_requests_by_vm.get(vm["vm_name"])
             item = {
                 **vm,
                 "required_backup": required,
                 "backup_status": status,
                 "status_label": STATUS_LABELS.get(status, status),
                 "status_reason": reason,
+                "backup_requested": bool(req),
+                "backup_requested_at": _iso(req.requested_at) if req else None,
+                "backup_requested_by": req.requested_by if req else None,
+                "backup_requested_by_name": (req.requested_by_name or "") if req else "",
                 "has_backup": bool(rec),
                 "record_id": rec["id"] if rec else None,
                 "job_name": rec["job_name"] if rec else "",
@@ -522,6 +537,7 @@ class _BackupContext:
             "overdue_total": counts["overdue"],
             "failed_total": counts["failed"],
             "issue_vm_total": counts["no_backup"] + counts["overdue"] + counts["failed"],
+            "backup_requested_total": sum(1 for x in evaluated if x.get("backup_requested")),
             "backup_vm_total": len(backup_vm_names),
             "backup_matched_vm_total": len(matched_active_names),
             "backup_records_total": len(self.records),
@@ -573,7 +589,7 @@ def list_vms(db: Session, page: int, size: int, search: str = "", status: str = 
             x for x in items if kw in " ".join(str(x.get(k) or "") for k in (
                 "vm_name", "ip_address", "os_name", "vm_folder", "cluster", "esxi_host",
                 "department_name", "owner_name", "owner_gh", "system_names",
-                "system_managers", "system_owners", "remark",
+                "system_managers", "system_owners", "remark", "backup_requested_by_name",
             )).lower()
         ]
     if power_state:
@@ -586,13 +602,20 @@ def list_vms(db: Session, page: int, size: int, search: str = "", status: str = 
             items = [x for x in items if x["backup_status"] in ("failed", "no_backup", "overdue")]
         elif status == "required":
             items = [x for x in items if x["required_backup"]]
+        elif status in ("backup_requested", "requested"):
+            items = [x for x in items if x.get("backup_requested")]
         else:
             items = [x for x in items if x["backup_status"] == status]
-    items.sort(key=lambda x: (
+    # 用户申请备份的虚拟机排在最前，申请时间新的优先；其余按问题优先排序
+    requested_items = [x for x in items if x.get("backup_requested")]
+    normal_items = [x for x in items if not x.get("backup_requested")]
+    requested_items.sort(key=lambda x: (x.get("backup_requested_at") or "", (x.get("vm_name") or "").lower()), reverse=True)
+    normal_items.sort(key=lambda x: (
         STATUS_SORT.get(x["backup_status"], 9),
         -(x.get("days_since_last_backup") or 0),
         (x.get("vm_name") or "").lower(),
     ))
+    items = requested_items + normal_items
     total = len(items)
     start = (page - 1) * size
     return {
@@ -603,6 +626,74 @@ def list_vms(db: Session, page: int, size: int, search: str = "", status: str = 
         "size": size,
         "pages": (total + size - 1) // size if total > 0 else 0,
         "summary": ctx.summary(ctx.evaluate_vms(rules), rules),
+        "rules": rules,
+    }
+
+
+def list_backup_requests(db: Session, page: int, size: int, search: str = "") -> dict:
+    """用户备份申请清单：直接以 vm_backup_requests 表为数据源，确保展示的就是申请备份的虚拟机。"""
+    ctx = _BackupContext(db)
+    rules = get_rules(db)
+    evaluated = ctx.evaluate_vms(rules)
+    eval_by_name = {x["vm_name"]: x for x in evaluated}
+    reqs = db.query(VMBackupRequest).filter(
+        VMBackupRequest.status == "pending"
+    ).order_by(VMBackupRequest.requested_at.desc(), VMBackupRequest.id.desc()).all()
+    items = []
+    for req in reqs:
+        vm_name = (req.vm_name or "").strip()
+        if not vm_name:
+            continue
+        vm_item = eval_by_name.get(vm_name)
+        if vm_item:
+            item = dict(vm_item)
+        else:
+            vm = ctx.vms.get(vm_name)
+            if vm:
+                item = {
+                    **vm,
+                    "backup_status": "no_backup", "status_label": "未备份",
+                    "status_reason": "虚拟机不在当前备份统计范围或已删除",
+                    "has_backup": False, "backup_versions": 0,
+                }
+            else:
+                item = {
+                    "vm_id": None, "vm_name": vm_name, "power_state": "", "ip_address": "",
+                    "os_name": "", "vm_folder": "", "department_name": "",
+                    "owner_name": "", "owner_gh": "", "system_names": "",
+                    "system_managers": "", "system_owners": "", "systems": [],
+                    "backup_status": "no_backup", "status_label": "未备份",
+                    "status_reason": "未找到虚拟机资产信息",
+                    "has_backup": False, "backup_versions": 0,
+                }
+        item["request_id"] = req.id
+        item["backup_requested"] = True
+        item["backup_requested_at"] = _iso(req.requested_at)
+        item["backup_requested_by"] = req.requested_by
+        item["backup_requested_by_name"] = req.requested_by_name or ""
+        items.append(item)
+    if search:
+        kw = search.strip().lower()
+        items = [
+            x for x in items if kw in " ".join(str(x.get(k) or "") for k in (
+                "vm_name", "ip_address", "os_name", "vm_folder", "department_name",
+                "owner_name", "owner_gh", "system_names", "system_managers",
+                "system_owners", "backup_requested_by_name", "remark",
+            )).lower()
+        ]
+    total = len(items)
+    start = (page - 1) * size
+    summary = ctx.summary(evaluated, rules)
+    # 申请数直接以当前申请表 pending 数量为准
+    summary["backup_requested_total"] = len(reqs)
+    return {
+        "items": [{k: v for k, v in x.items() if k != "systems"} | {"systems": x.get("systems", [])}
+                  for x in items[start:start + size]],
+        "total": total,
+        "page": page,
+        "size": size,
+        "pages": (total + size - 1) // size if total > 0 else 0,
+        "summary": summary,
         "rules": rules,
     }
 

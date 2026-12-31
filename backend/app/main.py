@@ -102,6 +102,12 @@ async def lifespan(app: FastAPI):
     except Exception:
         pass
     _migrate_columns("qax_devices", [("last_alert_count", "INTEGER DEFAULT 0")])
+    # 虚拟机备份申请表
+    try:
+        from app.models.vm_backup_request import VMBackupRequest
+        Base.metadata.create_all(bind=engine, tables=[VMBackupRequest.__table__])
+    except Exception:
+        pass
     # 告警短信发送事件/记录表
     try:
         from app.models.alert_sms import AlertSmsEvent, AlertSmsEventAlert, AlertSmsRecord

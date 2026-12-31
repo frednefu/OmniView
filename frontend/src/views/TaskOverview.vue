@@ -98,7 +98,162 @@
           </el-col>
         </el-row>
 
-        <!-- ═══════════ 三、我的虚拟机 ═══════════ -->
+        <!-- ═══════════ 三、我的信息系统 ═══════════ -->
+        <div class="section-head">
+          <h3 class="section-title">我的信息系统 <span class="section-sub">信息系统与虚拟机关联情况</span></h3>
+          <el-button link type="primary" @click="router.push('/task-overview/systems')">查看全部 <el-icon><Right /></el-icon></el-button>
+        </div>
+        <el-row :gutter="12" class="stat-grid">
+          <el-col :xs="24" :sm="8">
+            <div class="mini-stat">
+              <div class="mini-value">{{ personal.my_systems.summary.total }}</div>
+              <div class="mini-label">我管理的信息系统</div>
+            </div>
+          </el-col>
+          <el-col :xs="24" :sm="8">
+            <div class="mini-stat green">
+              <div class="mini-value">{{ personal.my_systems.summary.linked }}</div>
+              <div class="mini-label">已关联虚拟机</div>
+            </div>
+          </el-col>
+          <el-col :xs="24" :sm="8">
+            <div class="mini-stat orange">
+              <div class="mini-value">{{ personal.my_systems.summary.unlinked }}</div>
+              <div class="mini-label">未关联虚拟机</div>
+            </div>
+          </el-col>
+        </el-row>
+        <div class="table-card">
+          <el-table :data="personal.my_systems.items" stripe size="small" style="width:100%" max-height="380">
+            <template #empty>
+              <el-empty description="暂无认领的信息系统" :image-size="60" />
+            </template>
+            <el-table-column prop="system_name" label="信息系统名称" min-width="170" show-overflow-tooltip>
+              <template #default="{ row }">
+                <span class="sys-name-cell">
+                  <span class="sys-name-text">{{ row.system_name }}</span>
+                  <el-tooltip v-if="authStore.can('info_systems','edit')" content="编辑信息系统" placement="top">
+                    <el-button class="sys-edit-btn" link type="primary" :icon="Edit" size="small" @click.stop="goEditSystem(row)" />
+                  </el-tooltip>
+                </span>
+              </template>
+            </el-table-column>
+            <el-table-column label="域名" min-width="180" show-overflow-tooltip>
+              <template #default="{ row }">
+                <template v-if="row.domains?.length">
+                  <template v-for="(d, i) in row.domains" :key="d">
+                    <el-link v-if="row.entry_url" type="primary" :underline="false" :href="row.entry_url" target="_blank" rel="noopener">{{ d }}</el-link>
+                    <span v-else>{{ d }}</span>
+                    <span v-if="i < row.domains.length - 1">, </span>
+                  </template>
+                </template>
+                <el-link v-else-if="row.domain && row.entry_url" type="primary" :underline="false" :href="row.entry_url" target="_blank" rel="noopener">{{ row.domain }}</el-link>
+                <span v-else>{{ row.domain || '-' }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column prop="ip_address" label="IP 地址" width="150" show-overflow-tooltip />
+            <el-table-column prop="vendor_name" label="建设单位" min-width="150" show-overflow-tooltip />
+            <el-table-column label="关联虚拟机" width="120" align="center">
+              <template #default="{ row }">
+                <el-link v-if="row.vm_count > 0 && authStore.can('monitor_link','view')" type="primary" :underline="false" @click="goSystemLink(row)">
+                  {{ row.vm_count }} 台
+                </el-link>
+                <span v-else-if="row.vm_count > 0">{{ row.vm_count }} 台</span>
+                <span v-else class="sub-text">0 台</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="关联状态" width="100">
+              <template #default="{ row }">
+                <el-tag :type="row.linked ? 'success' : 'warning'" size="small">{{ row.linked ? '已关联' : '未关联' }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="108" fixed="right">
+              <template #default="{ row }">
+                <el-tooltip v-if="authStore.can('monitor_link','edit')" content="资产关联" placement="top">
+                  <el-button link type="success" :icon="Link" size="small" @click="goSystemLink(row)"/>
+                </el-tooltip>
+                <el-tooltip v-if="authStore.can('monitor_link','view')" content="查看" placement="top">
+                  <el-button link type="primary" :icon="View" size="small" @click="goSystemLink(row)"/>
+                </el-tooltip>
+                <el-tooltip v-if="authStore.can('info_systems','edit')" content="撤销认领" placement="top">
+                  <el-button link type="warning" :icon="RefreshLeft" size="small" @click="handleRevokeSystem(row)"/>
+                </el-tooltip>
+              </template>
+            </el-table-column>
+          </el-table>
+        </div>
+
+        <!-- ═══════════ 四、我的域名 ═══════════ -->
+        <div class="section-head">
+          <h3 class="section-title">我的域名 <span class="section-sub">域名 IP 及 F5 链路与虚拟机关联情况</span></h3>
+          <el-button link type="primary" @click="router.push('/task-overview/domains')">查看全部 <el-icon><Right /></el-icon></el-button>
+        </div>
+        <el-row :gutter="12" class="stat-grid">
+          <el-col :xs="24" :sm="8">
+            <div class="mini-stat">
+              <div class="mini-value">{{ personal.my_domains.summary.total }}</div>
+              <div class="mini-label">我认领的域名</div>
+            </div>
+          </el-col>
+          <el-col :xs="24" :sm="8">
+            <div class="mini-stat green">
+              <div class="mini-value">{{ personal.my_domains.summary.linked }}</div>
+              <div class="mini-label">已关联虚拟机</div>
+            </div>
+          </el-col>
+          <el-col :xs="24" :sm="8">
+            <div class="mini-stat orange">
+              <div class="mini-value">{{ personal.my_domains.summary.unlinked }}</div>
+              <div class="mini-label">未关联虚拟机</div>
+            </div>
+          </el-col>
+        </el-row>
+        <div class="table-card">
+          <el-table :data="personal.my_domains.items" stripe size="small" style="width:100%" max-height="380">
+            <template #empty>
+              <el-empty description="暂无认领的域名" :image-size="60" />
+            </template>
+            <el-table-column prop="domain_name" label="域名" min-width="200" show-overflow-tooltip />
+            <el-table-column label="解析 IP" min-width="150" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.resolved_ips?.length ? row.resolved_ips.join(', ') : (row.ip_address || '-') }}</template>
+            </el-table-column>
+            <el-table-column label="F5 链路" min-width="180" show-overflow-tooltip>
+              <template #default="{ row }">
+                <template v-if="row.f5_chain?.length">
+                  <span v-for="(c, i) in row.f5_chain.slice(0, 2)" :key="i">
+                    {{ c.vs_name || c.vs_ip }}<span v-if="c.pool_name"> → {{ c.pool_name }}</span><span v-if="i < Math.min(row.f5_chain.length, 2) - 1">；</span>
+                  </span>
+                  <span v-if="row.f5_chain.length > 2" class="sub-text"> 等 {{ row.f5_chain.length }} 条</span>
+                </template>
+                <span v-else class="sub-text">无</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="关联虚拟机" width="120" align="center">
+              <template #default="{ row }">
+                <el-link v-if="row.vm_count > 0" type="primary" :underline="false" @click="openLinkDialog(row.domain_name, row.vms, row.f5_chain)">
+                  {{ row.vm_count }} 台
+                </el-link>
+                <span v-else class="sub-text">0 台</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="关联状态" width="100">
+              <template #default="{ row }">
+                <el-tag :type="row.linked ? 'success' : 'warning'" size="small">{{ row.linked ? '已关联' : '未关联' }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="84" fixed="right">
+              <template #default="{ row }">
+                <el-tooltip content="查看关联" placement="top">
+                  <el-button link type="primary" :icon="View" size="small" @click="openLinkDialog(row.domain_name, row.vms, row.f5_chain)"/>
+                </el-tooltip>
+                <el-tooltip v-if="authStore.can('assets','edit')" content="撤销认领" placement="top">
+                  <el-button link type="warning" :icon="RefreshLeft" size="small" @click="handleRevokeDomain(row)"/>
+                </el-tooltip>
+              </template>
+            </el-table-column>
+          </el-table>
+        </div>
+        <!-- ═══════════ 五、我的虚拟机 ═══════════ -->
         <div class="section-head">
           <h3 class="section-title">我的虚拟机 <span class="section-sub">已认领虚拟机的备份、椒图与告警情况</span></h3>
           <el-button link type="primary" @click="router.push('/task-overview/vms')">查看全部 <el-icon><Right /></el-icon></el-button>
@@ -207,161 +362,6 @@
           </el-table>
         </div>
 
-        <!-- ═══════════ 四、我的信息系统 ═══════════ -->
-        <div class="section-head">
-          <h3 class="section-title">我的信息系统 <span class="section-sub">信息系统与虚拟机关联情况</span></h3>
-          <el-button link type="primary" @click="router.push('/task-overview/systems')">查看全部 <el-icon><Right /></el-icon></el-button>
-        </div>
-        <el-row :gutter="12" class="stat-grid">
-          <el-col :xs="24" :sm="8">
-            <div class="mini-stat">
-              <div class="mini-value">{{ personal.my_systems.summary.total }}</div>
-              <div class="mini-label">我管理的信息系统</div>
-            </div>
-          </el-col>
-          <el-col :xs="24" :sm="8">
-            <div class="mini-stat green">
-              <div class="mini-value">{{ personal.my_systems.summary.linked }}</div>
-              <div class="mini-label">已关联虚拟机</div>
-            </div>
-          </el-col>
-          <el-col :xs="24" :sm="8">
-            <div class="mini-stat orange">
-              <div class="mini-value">{{ personal.my_systems.summary.unlinked }}</div>
-              <div class="mini-label">未关联虚拟机</div>
-            </div>
-          </el-col>
-        </el-row>
-        <div class="table-card">
-          <el-table :data="personal.my_systems.items" stripe size="small" style="width:100%" max-height="380">
-            <template #empty>
-              <el-empty description="暂无认领的信息系统" :image-size="60" />
-            </template>
-            <el-table-column prop="system_name" label="信息系统名称" min-width="170" show-overflow-tooltip>
-              <template #default="{ row }">
-                <span class="sys-name-cell">
-                  <span class="sys-name-text">{{ row.system_name }}</span>
-                  <el-tooltip v-if="authStore.can('info_systems','edit')" content="编辑信息系统" placement="top">
-                    <el-button class="sys-edit-btn" link type="primary" :icon="Edit" size="small" @click.stop="goEditSystem(row)" />
-                  </el-tooltip>
-                </span>
-              </template>
-            </el-table-column>
-            <el-table-column label="域名" min-width="180" show-overflow-tooltip>
-              <template #default="{ row }">
-                <template v-if="row.domains?.length">
-                  <template v-for="(d, i) in row.domains" :key="d">
-                    <el-link v-if="row.entry_url" type="primary" :underline="false" :href="row.entry_url" target="_blank" rel="noopener">{{ d }}</el-link>
-                    <span v-else>{{ d }}</span>
-                    <span v-if="i < row.domains.length - 1">, </span>
-                  </template>
-                </template>
-                <el-link v-else-if="row.domain && row.entry_url" type="primary" :underline="false" :href="row.entry_url" target="_blank" rel="noopener">{{ row.domain }}</el-link>
-                <span v-else>{{ row.domain || '-' }}</span>
-              </template>
-            </el-table-column>
-            <el-table-column prop="ip_address" label="IP 地址" width="150" show-overflow-tooltip />
-            <el-table-column prop="vendor_name" label="建设单位" min-width="150" show-overflow-tooltip />
-            <el-table-column label="关联虚拟机" width="120" align="center">
-              <template #default="{ row }">
-                <el-link v-if="row.vm_count > 0 && authStore.can('monitor_link','view')" type="primary" :underline="false" @click="goSystemLink(row)">
-                  {{ row.vm_count }} 台
-                </el-link>
-                <span v-else-if="row.vm_count > 0">{{ row.vm_count }} 台</span>
-                <span v-else class="sub-text">0 台</span>
-              </template>
-            </el-table-column>
-            <el-table-column label="关联状态" width="100">
-              <template #default="{ row }">
-                <el-tag :type="row.linked ? 'success' : 'warning'" size="small">{{ row.linked ? '已关联' : '未关联' }}</el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column label="操作" width="108" fixed="right">
-              <template #default="{ row }">
-                <el-tooltip v-if="authStore.can('monitor_link','edit')" content="资产关联" placement="top">
-                  <el-button link type="success" :icon="Link" size="small" @click="goSystemLink(row)"/>
-                </el-tooltip>
-                <el-tooltip v-if="authStore.can('monitor_link','view')" content="查看" placement="top">
-                  <el-button link type="primary" :icon="View" size="small" @click="goSystemLink(row)"/>
-                </el-tooltip>
-                <el-tooltip v-if="authStore.can('info_systems','edit')" content="撤销认领" placement="top">
-                  <el-button link type="warning" :icon="RefreshLeft" size="small" @click="handleRevokeSystem(row)"/>
-                </el-tooltip>
-              </template>
-            </el-table-column>
-          </el-table>
-        </div>
-
-        <!-- ═══════════ 五、我的域名 ═══════════ -->
-        <div class="section-head">
-          <h3 class="section-title">我的域名 <span class="section-sub">域名 IP 及 F5 链路与虚拟机关联情况</span></h3>
-          <el-button link type="primary" @click="router.push('/task-overview/domains')">查看全部 <el-icon><Right /></el-icon></el-button>
-        </div>
-        <el-row :gutter="12" class="stat-grid">
-          <el-col :xs="24" :sm="8">
-            <div class="mini-stat">
-              <div class="mini-value">{{ personal.my_domains.summary.total }}</div>
-              <div class="mini-label">我认领的域名</div>
-            </div>
-          </el-col>
-          <el-col :xs="24" :sm="8">
-            <div class="mini-stat green">
-              <div class="mini-value">{{ personal.my_domains.summary.linked }}</div>
-              <div class="mini-label">已关联虚拟机</div>
-            </div>
-          </el-col>
-          <el-col :xs="24" :sm="8">
-            <div class="mini-stat orange">
-              <div class="mini-value">{{ personal.my_domains.summary.unlinked }}</div>
-              <div class="mini-label">未关联虚拟机</div>
-            </div>
-          </el-col>
-        </el-row>
-        <div class="table-card">
-          <el-table :data="personal.my_domains.items" stripe size="small" style="width:100%" max-height="380">
-            <template #empty>
-              <el-empty description="暂无认领的域名" :image-size="60" />
-            </template>
-            <el-table-column prop="domain_name" label="域名" min-width="200" show-overflow-tooltip />
-            <el-table-column label="解析 IP" min-width="150" show-overflow-tooltip>
-              <template #default="{ row }">{{ row.resolved_ips?.length ? row.resolved_ips.join(', ') : (row.ip_address || '-') }}</template>
-            </el-table-column>
-            <el-table-column label="F5 链路" min-width="180" show-overflow-tooltip>
-              <template #default="{ row }">
-                <template v-if="row.f5_chain?.length">
-                  <span v-for="(c, i) in row.f5_chain.slice(0, 2)" :key="i">
-                    {{ c.vs_name || c.vs_ip }}<span v-if="c.pool_name"> → {{ c.pool_name }}</span><span v-if="i < Math.min(row.f5_chain.length, 2) - 1">；</span>
-                  </span>
-                  <span v-if="row.f5_chain.length > 2" class="sub-text"> 等 {{ row.f5_chain.length }} 条</span>
-                </template>
-                <span v-else class="sub-text">无</span>
-              </template>
-            </el-table-column>
-            <el-table-column label="关联虚拟机" width="120" align="center">
-              <template #default="{ row }">
-                <el-link v-if="row.vm_count > 0" type="primary" :underline="false" @click="openLinkDialog(row.domain_name, row.vms, row.f5_chain)">
-                  {{ row.vm_count }} 台
-                </el-link>
-                <span v-else class="sub-text">0 台</span>
-              </template>
-            </el-table-column>
-            <el-table-column label="关联状态" width="100">
-              <template #default="{ row }">
-                <el-tag :type="row.linked ? 'success' : 'warning'" size="small">{{ row.linked ? '已关联' : '未关联' }}</el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column label="操作" width="84" fixed="right">
-              <template #default="{ row }">
-                <el-tooltip content="查看关联" placement="top">
-                  <el-button link type="primary" :icon="View" size="small" @click="openLinkDialog(row.domain_name, row.vms, row.f5_chain)"/>
-                </el-tooltip>
-                <el-tooltip v-if="authStore.can('assets','edit')" content="撤销认领" placement="top">
-                  <el-button link type="warning" :icon="RefreshLeft" size="small" @click="handleRevokeDomain(row)"/>
-                </el-tooltip>
-              </template>
-            </el-table-column>
-          </el-table>
-        </div>
       </template>
 
       <!-- ═══════════ 管理视图（管理员/部门管理员） ═══════════ -->

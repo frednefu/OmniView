@@ -11,6 +11,7 @@ from app.services.backup_ops_service import (
     get_overview,
     get_rules,
     get_vm_detail,
+    list_backup_requests,
     list_records,
     list_versions,
     list_vms,
@@ -55,6 +56,18 @@ def update_backup_rules(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return {"message": "备份筛选规则已保存", "rules": rules}
+
+
+@router.get("/requests")
+def backup_requests(
+    page: int = Query(1, ge=1),
+    size: int = Query(20, ge=1, le=200),
+    search: str = Query("", max_length=256),
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    """用户备份申请清单（直接读取申请记录，按申请时间倒序）。"""
+    return list_backup_requests(db, page, size, search)
 
 
 @router.get("/vms")

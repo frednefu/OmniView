@@ -21,6 +21,7 @@ from app.models.zdns import ZDNSDomainMap
 from app.models.f5 import F5VirtualServer, F5PoolMember, F5ApplicationMap
 from app.models.scan_result import ScanResult
 from app.models.dingjia import DingJiaBackupRecord
+from app.models.vm_backup_request import VMBackupRequest
 from app.models.qax import QianXinServer, QianXinAlert, QianXinDevice, QianXinPort, QianXinProcess, QianXinSoftware
 from app.services.remark_crypto import encrypt_remark, decrypt_remark
 from app.services.rbac_service import get_scope_visible_dept_ids, get_dept_subtree_ids, get_unit_dept_ids, resolve_requested_scope, get_scope_options
@@ -558,8 +559,16 @@ def _build_my_vms(db: Session, user: User, idx: _LinkIndex, scope: str = "self")
             ).all()
 
     dept_names = {d.id: d.dwmc for d in db.query(Department).all()}
-    backup_map = _get_backup_map(db, [vm.vm_name for _, vm in rows])
-    link_info_map = _get_vm_link_info(db, [vm.vm_name for _, vm in rows])
+    vm_names_all = [vm.vm_name for _, vm in rows]
+    backup_map = _get_backup_map(db, vm_names_all)
+    link_info_map = _get_vm_link_info(db, vm_names_all)
+    pending_reqs = {}
+    if vm_names_all:
+        for req in db.query(VMBackupRequest).filter(
+            VMBackupRequest.vm_name.in_(vm_names_all),
+            VMBackupRequest.status == "pending",
+        ).all():
+            pending_reqs[req.vm_name] = req
     items = []
     seen = set()
     for asset, vm in rows:
@@ -609,6 +618,22 @@ def _build_my_vms(db: Session, user: User, idx: _LinkIndex, scope: str = "self")
             "local_remark": decrypt_remark(asset.local_remark),
             "department_id": asset.department_id,
             "department_name": dept_names.get(asset.department_id, ""),
+            "claim_status": asset.claim_status or "unlinked",
+            "claimed_at": asset.claimed_at.isoformat() if asset.claimed_at else None,
+            "owner_user_id": asset.owner_user_id,
+            "source_status": getattr(vm, "source_status", None) or "active",
+            "deleted_in_vcenter_at": (
+                vm.deleted_in_vcenter_at.isoformat()
+                if getattr(vm, "deleted_in_vcenter_at", None) else None
+            ),
+            "backup_requested": vm.vm_name in pending_reqs,
+            "backup_requested_at": (
+                pending_reqs[vm.vm_name].requested_at.isoformat()
+                if vm.vm_name in pending_reqs and pending_reqs[vm.vm_name].requested_at else None
+            ),
+            "backup_requested_by_name": (
+                pending_reqs[vm.vm_name].requested_by_name if vm.vm_name in pending_reqs else ""
+            ),
             "backup": {
                 "has_backup": bk is not None,
                 "last_backup_time": last_backup.isoformat() if last_backup else None,
@@ -638,6 +663,8 @@ def _summarize_vms(items: list[dict]) -> dict:
         "with_alerts": sum(1 for i in items if i["alerts"]["total"] > 0),
         "alerts_total": sum(i["alerts"]["total"] for i in items),
         "alerts_unhandled": sum(i["alerts"]["unhandled"] for i in items),
+        "backup_requested": sum(1 for i in items if i.get("backup_requested")),
+        "deleted_vm": sum(1 for i in items if (i.get("source_status") or "active") == "deleted_in_vcenter"),
     }
 
 
@@ -1005,23 +1032,43 @@ def personal_overview(
 @router.get("/my-vms")
 def list_my_vms(
     search: str = Query("", max_length=128),
-    filter: str = Query("", max_length=32, description="backup/no_backup/qax/no_qax/alerts/no_alerts"),
+    filter: str = Query("", max_length=32, description="backup/no_backup/qax/no_qax/alerts/no_alerts/backup_requested"),
+    vm_folder: str = Query("", max_length=512),
     page: int = Query(1, ge=1),
     size: int = Query(20, ge=1, le=200),
     scope: str = Query("", max_length=16),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """我的虚拟机安全状态清单（筛选/搜索/分页，按数据范围）。"""
+    """我的虚拟机清单（筛选/搜索/文件夹分组/分页，按数据范围）。"""
     idx = _LinkIndex(db)
     eff_scope = resolve_requested_scope(db, current_user, "task_overview", scope or None)
-    all_items = _build_my_vms(db, current_user, idx, eff_scope)
+    base_items = _build_my_vms(db, current_user, idx, eff_scope)
+    summary = _summarize_vms(base_items)
+
+    # 构建虚拟机文件夹分组（按路径逐级累计数量）
+    folder_counts = defaultdict(int)
+    for it in base_items:
+        path = (it.get("vm_folder") or "").strip()
+        if not path:
+            continue
+        parts = [p.strip() for p in path.split("/") if p.strip()]
+        acc = ""
+        for seg in parts:
+            acc = f"{acc}/{seg}" if acc else seg
+            folder_counts[acc] += 1
+    folders = [{"path": p, "count": c} for p, c in sorted(folder_counts.items())]
+
+    all_items = base_items
     if search:
         kw = search.lower()
         all_items = [it for it in all_items if (
             kw in it["vm_name"].lower() or kw in (it["ip_address"] or "").lower()
-            or kw in (it["os_name"] or "").lower() or kw in (it["os_name"] or "").lower()
+            or kw in (it["os_name"] or "").lower() or kw in (it.get("vm_folder") or "").lower()
         )]
+    if vm_folder:
+        kw_folder = vm_folder.lower()
+        all_items = [it for it in all_items if kw_folder in (it.get("vm_folder") or "").lower()]
     if filter == "backup":
         all_items = [it for it in all_items if it["backup"]["has_backup"]]
     elif filter == "no_backup":
@@ -1034,6 +1081,8 @@ def list_my_vms(
         all_items = [it for it in all_items if it["alerts"]["total"] > 0]
     elif filter == "no_alerts":
         all_items = [it for it in all_items if it["alerts"]["total"] == 0]
+    elif filter == "backup_requested":
+        all_items = [it for it in all_items if it.get("backup_requested")]
     total = len(all_items)
     start = (page - 1) * size
     return {
@@ -1041,7 +1090,8 @@ def list_my_vms(
         "total": total,
         "page": page,
         "size": size,
-        "summary": _summarize_vms(all_items),
+        "summary": summary,
+        "folders": folders,
     }
 
 

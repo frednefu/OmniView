@@ -35,7 +35,7 @@ const routes = [
         path: 'task-overview/vms',
         name: 'TaskVMList',
         component: () => import('@/views/TaskVMList.vue'),
-        meta: { title: '我的虚拟机安全状态' },
+        meta: { title: '我的虚拟机' },
       },
       {
         path: 'task-overview/vm',

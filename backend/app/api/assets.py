@@ -8,7 +8,9 @@ from app.api.deps import get_current_user, require_admin, require_admin_or_dept
 from app.models.user import User
 from app.models.department import Department
 from app.services.vm_os import load_qax_os_map, resolve_vm_os
-from app.services.rbac_service import get_data_scope, get_scope_visible_dept_ids, get_unit_dept_ids
+from app.services.rbac_service import (
+    get_data_scope, get_scope_visible_dept_ids, get_unit_dept_ids, can_manage_scoped_asset,
+)
 
 router = APIRouter(prefix="/assets", tags=["信息资产管理"])
 
@@ -452,28 +454,37 @@ def batch_cancel(body: dict, db: Session = Depends(get_db), user=Depends(get_cur
     if not ids: raise HTTPException(400, "请选择记录")
     count = 0
     if typ == "vm":
-        # 只有本人认领的VM才能申请注销
+        # 本人认领或处于当前账号数据范围内的虚拟机可申请注销
         id_tuple = tuple(int(i) for i in ids if str(i).isdigit())
         if not id_tuple:
             raise HTTPException(400, "无效的ID列表")
-        if len(id_tuple) == 1:
-            where_in = f"({id_tuple[0]})"
-        else:
-            where_in = str(id_tuple)
-        rows = db.execute(text(
-            f"SELECT v.id FROM vm_inventory v JOIN asset_inventory a ON v.vm_name=a.vm_name "
-            f"WHERE v.id IN {where_in} AND a.owner_user_id=:uid"
-        ), {"uid": user.id}).fetchall()
-        allowed = tuple(r.id for r in rows)
-        if allowed:
-            update_in = f"({allowed[0]})" if len(allowed) == 1 else str(allowed)
-            db.execute(text(f"UPDATE vm_inventory SET claim_status='申请注销' WHERE id IN {update_in}"))
+        rows = db.execute(
+            text(
+                "SELECT v.id, v.vm_name, a.owner_user_id, a.department_id "
+                "FROM vm_inventory v LEFT JOIN asset_inventory a ON v.vm_name=a.vm_name "
+                "WHERE v.id IN :ids"
+            ).bindparams(bindparam("ids", expanding=True)),
+            {"ids": list(id_tuple)},
+        ).fetchall()
+        allowed_names = [
+            r.vm_name for r in rows
+            if can_manage_scoped_asset(db, user, r.department_id, r.owner_user_id, "assets")
+        ]
+        if allowed_names:
+            db.execute(
+                text("UPDATE vm_inventory SET claim_status='申请注销' WHERE vm_name IN :names")
+                .bindparams(bindparam("names", expanding=True)),
+                {"names": allowed_names},
+            )
             # 同步更新 asset_inventory（VM 清单展示的是 asset_inventory.claim_status）
-            db.execute(text(
-                f"UPDATE asset_inventory a JOIN vm_inventory v ON a.vm_name=v.vm_name "
-                f"SET a.claim_status='申请注销' WHERE v.id IN {update_in}"
-            ))
-            count = len(allowed)
+            db.execute(
+                text("UPDATE asset_inventory SET claim_status='申请注销' WHERE vm_name IN :names")
+                .bindparams(bindparam("names", expanding=True)),
+                {"names": allowed_names},
+            )
+            count = len(allowed_names)
+        if count == 0:
+            raise HTTPException(400, "没有符合条件的虚拟机可申请注销（需为本人认领或处于数据范围内）")
     elif typ == "domain":
         # 域名：直接操作 domain_inventory，本人认领的才能申请注销
         is_admin = _is_admin_user(user)
@@ -617,21 +628,32 @@ def batch_uncancel(body: dict, db: Session = Depends(get_db), user=Depends(get_c
     if typ == "vm":
         id_tuple = tuple(int(i) for i in ids if str(i).isdigit())
         if not id_tuple: raise HTTPException(400, "无效的ID列表")
-        where_in = f"({id_tuple[0]})" if len(id_tuple) == 1 else str(id_tuple)
-        rows = db.execute(text(
-            f"SELECT v.id FROM vm_inventory v JOIN asset_inventory a ON v.vm_name=a.vm_name "
-            f"WHERE v.id IN {where_in} AND a.owner_user_id=:uid AND v.claim_status='申请注销'"
-        ), {"uid": user.id}).fetchall()
-        allowed = tuple(r.id for r in rows)
-        if allowed:
-            up = f"({allowed[0]})" if len(allowed) == 1 else str(allowed)
-            db.execute(text(f"UPDATE vm_inventory SET claim_status='manual' WHERE id IN {up}"))
-            # 同步更新 asset_inventory
-            db.execute(text(
-                f"UPDATE asset_inventory a JOIN vm_inventory v ON a.vm_name=v.vm_name "
-                f"SET a.claim_status='manual' WHERE v.id IN {up}"
-            ))
-            count = len(allowed)
+        rows = db.execute(
+            text(
+                "SELECT v.id, v.vm_name, v.claim_status AS vclaim, a.claim_status AS aclaim, "
+                "a.owner_user_id, a.department_id "
+                "FROM vm_inventory v LEFT JOIN asset_inventory a ON v.vm_name=a.vm_name "
+                "WHERE v.id IN :ids"
+            ).bindparams(bindparam("ids", expanding=True)),
+            {"ids": list(id_tuple)},
+        ).fetchall()
+        allowed_names = [
+            r.vm_name for r in rows
+            if (r.vclaim == "申请注销" or r.aclaim == "申请注销")
+            and can_manage_scoped_asset(db, user, r.department_id, r.owner_user_id, "assets")
+        ]
+        if allowed_names:
+            db.execute(
+                text("UPDATE vm_inventory SET claim_status='manual' WHERE vm_name IN :names")
+                .bindparams(bindparam("names", expanding=True)),
+                {"names": allowed_names},
+            )
+            db.execute(
+                text("UPDATE asset_inventory SET claim_status='manual' WHERE vm_name IN :names")
+                .bindparams(bindparam("names", expanding=True)),
+                {"names": allowed_names},
+            )
+            count = len(allowed_names)
     elif typ == "domain":
         # 域名：直接操作 domain_inventory，状态为"申请注销"且是本人认领的才能恢复
         is_admin = _is_admin_user(user)
